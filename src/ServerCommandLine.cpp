@@ -63,6 +63,14 @@ CommandLineOutcome ServerCommandLine::parse(int argc, char** argv, ServerConfig&
             config.tlsKeyFile = value;
         } else if (option == "--tls-name") {
             config.tlsCommonName = value;
+        } else if (option == "--user") {
+            const std::string pair = value;
+            const size_t colon = pair.find(':');
+            if (colon == std::string::npos || colon == 0 || colon > 255 || pair.size() - colon - 1 > 255) {
+                std::fprintf(stderr, "invalid --user value (NAME:PASSWORD, at most 255 bytes each): %s\n", value);
+                return CommandLineOutcome::Invalid;
+            }
+            config.users.emplace_back(pair.substr(0, colon), pair.substr(colon + 1));
         } else if (option == "--ws-key") {
             config.webSocketKey = value;
         } else if (option == "--ws-accept") {
@@ -108,7 +116,8 @@ void ServerCommandLine::printUsage(const char* program)
     std::fprintf(stderr,
         "usage: %s [options]\n"
         "\n"
-        "Accepts mux tunnels from ArsPandCore and performs the SOCKS5 requests they carry.\n"
+        "Accepts tunnels from ArsPandCore: handshake (any), authentication (user name + password), then mux streams\n"
+        "that carry SOCKS5 requests, which it performs.\n"
         "\n"
         "options (defaults come from DefaultServerConfig.h):\n"
         "  --listen IP:PORT          tunnel listener (default %s:%u)\n"
@@ -116,11 +125,13 @@ void ServerCommandLine::printUsage(const char* program)
         "  --tls-cert FILE           certificate chain (PEM); with --tls-key. If both are omitted a\n"
         "  --tls-key FILE            self-signed certificate is generated at start-up\n"
         "  --tls-name NAME           common name of the generated certificate (default %s)\n"
-        "  --ws-key KEY              required Sec-WebSocket-Key, empty = accept any\n"
-        "  --ws-accept VALUE         Sec-WebSocket-Accept sent in the 101 response\n"
+        "  --user NAME:PASS          an account that may open a tunnel (repeatable); without it ANY user name and\n"
+        "                            password is accepted (until RADIUS authentication is added)\n"
+        "  --ws-key KEY              only accept handshakes with this Sec-WebSocket-Key (default: any handshake)\n"
+        "  --ws-accept VALUE         fixed Sec-WebSocket-Accept of the 101 response (default: computed from the request's key)\n"
         "  --response-header LINE    extra header of the 101 response, e.g. \"Connection: Upgrade\" (repeatable)\n"
         "  --keepalive SEC           mux ping interval, 0 = off (default %u)\n"
-        "  --handshake-timeout SEC   time allowed for the handshake (default %u)\n"
+        "  --handshake-timeout SEC   time allowed for handshake + authentication (default %u)\n"
         "  --max-streams N           concurrent streams per tunnel (default %zu)\n"
         "  --allow-private           allow TCP and UDP to loopback/private/link-local/multicast addresses\n"
                                   "                            (default: refused, except the local DNS 127.0.0.1:53 / [::1]:53)\n"

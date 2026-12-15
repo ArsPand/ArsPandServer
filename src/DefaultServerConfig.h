@@ -12,10 +12,11 @@ namespace DefaultServerConfig {
 constexpr const char* ListenAddress = "0.0.0.0";
 constexpr uint16_t ListenPort = 8080;
 
-// Websocket-style handshake. The client must send this Sec-WebSocket-Key (empty = accept any key).
-constexpr const char* WebSocketKey = "dGhlIHNhbXBsZSBub25jzQ==";
-// Value of the Sec-WebSocket-Accept header returned in the 101 response.
-constexpr const char* WebSocketAccept = "dGhlIHNhbXBsZSBub25jzQ=";
+// Handshake. Every text that ends with a blank line is accepted (ArsPandCore sends the header it got from the VPN server).
+// Required Sec-WebSocket-Key (empty = accept any request).
+constexpr const char* WebSocketKey = "";
+// Sec-WebSocket-Accept of the 101 response (empty = computed from the request's key, RFC 6455; none when it has no key).
+constexpr const char* WebSocketAccept = "";
 
 // TLS (HTTPS) on the tunnel listener. The handshake request is read inside the TLS session.
 constexpr bool UseTls = false;
@@ -28,7 +29,7 @@ constexpr const char* TlsCommonName = "mojz.ir";
 
 // Mux ping interval in seconds (0 = off). Also keeps idle CDN connections alive.
 constexpr uint32_t KeepAliveSeconds = 30;
-// Time a new connection has to complete the handshake before it is dropped.
+// Time a new connection has to complete the handshake and the authentication before it is dropped.
 constexpr uint32_t HandshakeTimeoutSeconds = 10;
 // Maximum number of concurrent streams (SOCKS5 connections) per tunnel.
 constexpr size_t MaxStreamsPerTunnel = 32768;

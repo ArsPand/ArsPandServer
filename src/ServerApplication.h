@@ -1,6 +1,7 @@
 #ifndef SERVERAPPLICATION_H
 #define SERVERAPPLICATION_H
 
+#include "Authenticator.h"
 #include "ServerConfig.h"
 #include "ServerStats.h"
 #include "WebSocketServerHandshake.h"
@@ -9,6 +10,7 @@
 #include "clsTLSContext.h"
 
 #include <csignal>
+#include <memory>
 #include <string>
 
 // Owns the netRector server and the tunnel listener of ArsPandServer.
@@ -31,6 +33,7 @@ private:
 
     ServerConfig m_config;
     WebSocketServerHandshake m_handshake;
+    std::unique_ptr<Authenticator> m_authenticator;      // outlives every tunnel (declared before them)
     ServerStats m_stats;
     netrector::TLSContext* m_tlsContext = nullptr;      // nullptr = plain TCP
 };

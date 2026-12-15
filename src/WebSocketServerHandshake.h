@@ -7,28 +7,40 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <vector>
 
-// Server side of the websocket-style handshake that precedes the mux protocol:
+// Server side of the handshake that precedes the authentication and the mux protocol.
 //
-//   client -> "GET / HTTP/1.1 ... Upgrade: websocket ... Sec-WebSocket-Key: <key> ..."
-//   server -> "HTTP/1.1 101 Switching Protocols ... Sec-WebSocket-Accept: <accept> ..."
+// ArsPandCore sends the header the VPN server gave it (the "header" of a config), so the request can be ANY text that ends
+// with a blank line: "SSH /x7Kd/ HTTP/1.1", "GET / HTTP/1.1 ... Upgrade: websocket", line ends CRLF or LF only. The server accepts all
+// of them and answers
 //
-// After the 101 response both sides speak plain mux frames. Instances are immutable and shared
-// by all tunnels (the responses are built once).
+//   HTTP/1.1 101 Switching Protocols
+//   upgrade: websocket
+//   Sec-WebSocket-Accept: <base64(sha1(key + GUID))>      only when the request has a Sec-WebSocket-Key (RFC 6455)
+//
+// A client whose header is empty sends no handshake: its first byte is the version byte of the authentication request
+// (0x01), which is never part of a text request. Only the --ws-key option makes the server picky.
+// Instances are immutable and shared by all tunnels.
 class WebSocketServerHandshake {
 public:
     explicit WebSocketServerHandshake(const ServerConfig& config);
 
-    // Inspects the bytes received so far. On Accepted/Rejected `consumed` is the size of the
-    // HTTP request (including the blank line); bytes after it already belong to the mux stream.
-    HandshakeResult evaluate(std::string_view received, size_t& consumed) const;
+    // Inspects the bytes received so far. On Accepted `consumed` is the size of the request (including the blank line; bytes
+    // after it already belong to the authentication request) and `response` the bytes to send back.
+    HandshakeResult evaluate(std::string_view received, size_t& consumed, std::string& response) const;
 
-    const std::string& acceptResponse() const { return m_acceptResponse; }
     const std::string& rejectResponse() const { return m_rejectResponse; }
 
+    // Sec-WebSocket-Accept of RFC 6455 for |key|.
+    static std::string acceptValue(std::string_view key);
+
 private:
+    std::string makeResponse(std::string_view request) const;
+
     std::string m_expectedKey;
-    std::string m_acceptResponse;
+    std::string m_fixedAccept;                  // --ws-accept: sent instead of the computed value
+    std::vector<std::string> m_responseHeaders;
     std::string m_rejectResponse;
 };
 

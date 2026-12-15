@@ -23,13 +23,14 @@ using namespace netrector;
 ServerApplication::ServerApplication(const ServerConfig& config)
     : m_config(config)
     , m_handshake(m_config)
+    , m_authenticator(std::make_unique<LocalAuthenticator>(m_config.users))
 {
 }
 
 TCPSocket* ServerApplication::createTunnel(void* context)
 {
     ServerApplication* application = static_cast<ServerApplication*>(context);
-    ServerTunnel* tunnel = new ServerTunnel(application->m_config, application->m_handshake, application->m_stats);
+    ServerTunnel* tunnel = new ServerTunnel(application->m_config, application->m_handshake, *application->m_authenticator, application->m_stats);
     if (application->m_tlsContext)
         tunnel->enableTLS(application->m_tlsContext);   // onAccepted() is called after the TLS handshake
     return tunnel;
@@ -93,6 +94,9 @@ int ServerApplication::run()
         return 1;
     }
 
+    NR_LOG(LOG_INFO, "[server] authentication: %s", m_authenticator->description().c_str());
+    if (m_config.users.empty())
+        NR_LOG(LOG_WARN, "[server] no --user given: anybody who can reach this port may open a tunnel");
     NR_LOG(LOG_INFO, "[server] listening on %s:%u (%d threads, max %d fds)",
            m_config.listenAddress.c_str(), m_config.listenPort, threads, maxConnections);
 
