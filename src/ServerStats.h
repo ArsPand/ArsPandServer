@@ -17,10 +17,11 @@
 //   target   - the outbound TCP connection of a channel, once it is connected
 class ServerStats {
 public:
-    std::shared_ptr<TunnelStats> addTunnel(const std::string& peer);
+    std::shared_ptr<TunnelStats> addTunnel(const std::string& peer, const std::string& username);
     void removeTunnel(const std::shared_ptr<TunnelStats>& tunnel);
 
     void handshakeRejected() { m_rejectedHandshakes++; }
+    void authRefused() { m_refusedAuth++; }
 
     void channelOpened(TunnelStats& tunnel);
     void channelClosed(TunnelStats& tunnel);
@@ -44,6 +45,7 @@ private:
 
     std::atomic<uint64_t> m_totalTunnels { 0 };
     std::atomic<uint64_t> m_rejectedHandshakes { 0 };
+    std::atomic<uint64_t> m_refusedAuth { 0 };
     std::atomic<uint64_t> m_activeChannels { 0 };
     std::atomic<uint64_t> m_totalChannels { 0 };
     std::atomic<uint64_t> m_activeTargets { 0 };

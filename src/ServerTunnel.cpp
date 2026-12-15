@@ -1,15 +1,17 @@
 #include "ServerTunnel.h"
 
+#include "Authentication.h"
 #include "TargetConnection.h"
 
 #include "clsLog.h"
 
 using namespace netrector;
 
-ServerTunnel::ServerTunnel(const ServerConfig& config, const WebSocketServerHandshake& handshake, ServerStats& stats)
+ServerTunnel::ServerTunnel(const ServerConfig& config, const WebSocketServerHandshake& handshake, Authenticator& authenticator, ServerStats& stats)
     : MultiplexedTunnel(false)
     , m_config(config)
     , m_handshake(handshake)
+    , m_authenticator(authenticator)
     , m_stats(stats)
 {
     setOnNewStream(&ServerTunnel::handleNewStream, this);
@@ -19,8 +21,8 @@ ServerTunnel::ServerTunnel(const ServerConfig& config, const WebSocketServerHand
 
 void ServerTunnel::handleOnAccepted()
 {
-    // Do not start the mux layer (keep-alive pings) before the handshake. MultiplexedTunnel::
-    // handleOnAccepted() is called from completeHandshake().
+    // Do not start the mux layer (keep-alive pings) before the handshake and the authentication.
+    // MultiplexedTunnel::handleOnAccepted() is called from establish().
     m_state = State::AwaitingRequest;
     setIdleTimeout(m_config.handshakeTimeoutSeconds);
 }
@@ -36,6 +38,11 @@ void ServerTunnel::handleOnData(const uint8_t* data, size_t length)
         processHandshake(data, length);
         break;
 
+    case State::AwaitingAuth:
+        m_authBuffer.append(reinterpret_cast<const char*>(data), length);
+        processAuthentication();
+        break;
+
     case State::Rejected:
         break;
     }
@@ -46,13 +53,28 @@ void ServerTunnel::processHandshake(const uint8_t* data, size_t length)
     m_handshakeBuffer.append(reinterpret_cast<const char*>(data), length);
 
     size_t consumed = 0;
-    switch (m_handshake.evaluate(m_handshakeBuffer, consumed)) {
+    std::string response;
+    switch (m_handshake.evaluate(m_handshakeBuffer, consumed, response)) {
     case HandshakeResult::Incomplete:
         break;
 
-    case HandshakeResult::Accepted:
-        completeHandshake(consumed);
+    case HandshakeResult::Accepted: {
+        if (!send(response.data(), response.size())) {
+            close(true);
+            return;
+        }
+        std::string pending = m_handshakeBuffer.substr(consumed);
+        std::string().swap(m_handshakeBuffer);
+        beginAuthentication(std::move(pending));
         break;
+    }
+
+    case HandshakeResult::NoHandshake: {
+        std::string pending;
+        pending.swap(m_handshakeBuffer);
+        beginAuthentication(std::move(pending));
+        break;
+    }
 
     case HandshakeResult::Rejected:
         rejectHandshake();
@@ -60,30 +82,87 @@ void ServerTunnel::processHandshake(const uint8_t* data, size_t length)
     }
 }
 
-void ServerTunnel::completeHandshake(size_t consumed)
+void ServerTunnel::beginAuthentication(std::string pending)
 {
-    const std::string& response = m_handshake.acceptResponse();
-    if (!send(response.data(), response.size())) {
+    m_state = State::AwaitingAuth;
+    setIdleTimeout(m_config.handshakeTimeoutSeconds);       // one budget for the handshake and the authentication together
+    m_authBuffer = std::move(pending);
+    processAuthentication();
+}
+
+// The authentication request is complete: ask the authenticator. A refusal answers {0x01, 0x01} and closes the connection; an
+// acceptance answers {0x01, 0x00} and the mux protocol starts right after it.
+void ServerTunnel::processAuthentication()
+{
+    size_t consumed = 0;
+    std::string username;
+    std::string password;
+    switch (Authentication::parseRequest(m_authBuffer, consumed, username, password)) {
+    case Authentication::ParseResult::Incomplete:
+        return;
+
+    case Authentication::ParseResult::Invalid:
+        refuseAuthentication("not an authentication request");
+        return;
+
+    case Authentication::ParseResult::Complete:
+        break;
+    }
+
+    std::string peerAddress;
+    uint16_t peerPort = 0;
+    getPeerAddress(peerAddress, peerPort);
+
+    Authenticator::Request request;
+    request.username = username;
+    request.password = std::move(password);
+    request.peer = peerAddress + ":" + std::to_string(peerPort);
+    if (!m_authenticator.authenticate(request)) {
+        NR_LOG(LOG_INFO, "[server] login of '%s' refused (from %s)", username.c_str(), request.peer.c_str());
+        refuseAuthentication(nullptr);
+        return;
+    }
+
+    const std::string answer = Authentication::makeResponse(Authentication::StatusAccepted);
+    if (!send(answer.data(), answer.size())) {
         close(true);
         return;
     }
 
+    std::string pending = m_authBuffer.substr(consumed);
+    std::string().swap(m_authBuffer);
+    establish(username, std::move(pending));
+}
+
+void ServerTunnel::establish(const std::string& username, std::string pending)
+{
     m_state = State::Established;
     setIdleTimeout(0);
 
     std::string peerAddress;
     uint16_t peerPort = 0;
     getPeerAddress(peerAddress, peerPort);
-    m_tunnelStats = m_stats.addTunnel(peerAddress + ":" + std::to_string(peerPort));
-
-    // mux bytes that arrived in the same read as the request
-    std::string pending = m_handshakeBuffer.substr(consumed);
-    std::string().swap(m_handshakeBuffer);
+    m_tunnelStats = m_stats.addTunnel(peerAddress + ":" + std::to_string(peerPort), username);
 
     MultiplexedTunnel::handleOnAccepted();      // starts keep-alive, calls onAccepted()
 
+    // mux bytes that arrived in the same read as the authentication request
     if (!pending.empty() && getStatus() == Connected)
         MultiplexedTunnel::handleOnData(reinterpret_cast<const uint8_t*>(pending.data()), pending.size());
+}
+
+void ServerTunnel::refuseAuthentication(const char* reason)
+{
+    if (reason)
+        NR_LOG(LOG_INFO, "[server] authentication refused: %s", reason);
+
+    m_stats.authRefused();
+    m_state = State::Rejected;
+    std::string().swap(m_authBuffer);
+
+    const std::string answer = Authentication::makeResponse(Authentication::StatusRefused);
+    send(answer.data(), answer.size());
+    close();
 }
 
 void ServerTunnel::rejectHandshake()

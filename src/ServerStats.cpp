@@ -4,10 +4,11 @@
 #include <chrono>
 #include <cstdio>
 
-std::shared_ptr<TunnelStats> ServerStats::addTunnel(const std::string& peer)
+std::shared_ptr<TunnelStats> ServerStats::addTunnel(const std::string& peer, const std::string& username)
 {
     auto tunnel = std::make_shared<TunnelStats>();
     tunnel->peer = peer;
+    tunnel->username = username;
     tunnel->establishedAt = std::chrono::steady_clock::now();
 
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -49,12 +50,13 @@ std::string ServerStats::report() const
     std::string text;
 
     std::snprintf(line, sizeof(line),
-        "tunnels:            %zu active   (%llu accepted, %llu handshakes rejected)\n"
+        "tunnels:            %zu active   (%llu accepted, %llu handshakes rejected, %llu logins refused)\n"
         "channels (streams): %llu active   (%llu total)\n"
         "target connections: %llu active   (%llu total)\n",
         tunnels.size(),
         static_cast<unsigned long long>(m_totalTunnels.load()),
         static_cast<unsigned long long>(m_rejectedHandshakes.load()),
+        static_cast<unsigned long long>(m_refusedAuth.load()),
         static_cast<unsigned long long>(m_activeChannels.load()),
         static_cast<unsigned long long>(m_totalChannels.load()),
         static_cast<unsigned long long>(m_activeTargets.load()),
@@ -76,8 +78,8 @@ std::string ServerStats::report() const
     const auto now = std::chrono::steady_clock::now();
     for (const auto& tunnel : tunnels) {
         const long long seconds = std::chrono::duration_cast<std::chrono::seconds>(now - tunnel->establishedAt).count();
-        std::snprintf(line, sizeof(line), "  tunnel #%-4llu %-22s up %llds  channels %u active / %llu total, udp %u active\n",
-            static_cast<unsigned long long>(tunnel->id), tunnel->peer.c_str(), seconds,
+        std::snprintf(line, sizeof(line), "  tunnel #%-4llu %-22s %-12s up %llds  channels %u active / %llu total, udp %u active\n",
+            static_cast<unsigned long long>(tunnel->id), tunnel->peer.c_str(), tunnel->username.c_str(), seconds,
             tunnel->activeStreams.load(), static_cast<unsigned long long>(tunnel->totalStreams.load()),
             tunnel->activeUdpStreams.load());
         text += line;

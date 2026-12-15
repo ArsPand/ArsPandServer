@@ -10,6 +10,16 @@ app -> SOCKS5 -> ArsPandCore ==(mux tunnel, optional CDN)==> ArsPandServer -> ta
 
 This repository started as `example/mux-tunnelServer` of netRector (imported unchanged, renamed); its development continues here.
 
+## Connection phases
+
+1. **Handshake**: the client's header (any text ending with a blank line, CRLF or LF) is answered with a `101`; ArsPandServer accepts every handshake.
+2. **Authentication**: the client sends the user name and password of the VPN account (RFC 1929 messages); the tunnel is used only when the server
+   accepts them, otherwise the connection is closed. This version accepts any pair, or only the accounts given with `--user NAME:PASS`;
+   the RADIUS authenticator (libEZRadius) and accounting will follow behind the same `Authenticator` interface.
+3. **Mux**: Yamux streams, each carrying a SOCKS5 request.
+
+Details and byte layouts: [docs/PROTOCOL.md](docs/PROTOCOL.md).
+
 ## Build (static)
 
 ```sh
@@ -23,6 +33,7 @@ directories `../netRector` / `../boringssl`, else fetched from GitHub into `.dep
 (sanitizer builds). arm64 cross build (Debian / Ubuntu): `-DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/linux-aarch64.cmake`
 (needs `clang lld gcc-aarch64-linux-gnu g++-aarch64-linux-gnu`).
 
-The GitHub workflow (`Build`, manual: Actions -> Run workflow) builds static executables for linux-x86_64 and linux-arm64.
+The GitHub workflow (`Build`, manual: Actions -> Run workflow) builds static executables for linux-x86_64 and linux-arm64, runs the tests
+(`-DARSPANDSERVER_BUILD_TESTS=ON`, then `ctest`; Python 3 needed) on x86_64 and smoke-tests the arm64 binary under qemu.
 
 The options and the original handshake description: `ArsPandServer --help`.

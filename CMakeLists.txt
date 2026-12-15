@@ -36,6 +36,8 @@ include(cmake/ArsPandServerDependencies.cmake)
 
 add_executable(ArsPandServer
     src/main.cpp
+    src/Authentication.cpp
+    src/Authenticator.cpp
     src/ServerApplication.cpp
     src/ServerCommandLine.cpp
     src/ServerStats.cpp
@@ -63,4 +65,8 @@ install(TARGETS ArsPandServer RUNTIME DESTINATION bin)
 
 if(ARSPANDSERVER_BUILD_TESTS)
     enable_testing()
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_FOUND AND NOT CMAKE_CROSSCOMPILING)
+        add_test(NAME server COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/serverTest.py" "$<TARGET_FILE:ArsPandServer>")
+    endif()
 endif()

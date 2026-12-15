@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Run-time configuration of ArsPandServer. Every field starts with its static default.
@@ -16,6 +17,9 @@ struct ServerConfig {
     std::string webSocketKey = DefaultServerConfig::WebSocketKey;
     std::string webSocketAccept = DefaultServerConfig::WebSocketAccept;
     std::vector<std::string> responseHeaders;   // extra "Name: value" lines of the 101 response
+
+    // --user NAME:PASS (repeatable): the accounts that may open a tunnel. None = every user name and password is accepted.
+    std::vector<std::pair<std::string, std::string>> users;
 
     bool useTls = DefaultServerConfig::UseTls;
     std::string tlsCertFile = DefaultServerConfig::TlsCertFile;
