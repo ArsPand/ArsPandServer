@@ -1,0 +1,100 @@
+name: Build
+
+# ArsPandServer as a fully STATIC Linux executable for x86_64 and arm64.
+# Each job builds ArsPandServer together with netRector and BoringSSL (cmake/ArsPandServerDependencies.cmake
+# fetches them) and publishes
+#   ArsPandServer-linux-<arch>.tar.gz
+#     bin/ArsPandServer
+on:
+  # Manual only: Actions -> Build -> Run workflow
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Also attach the archives to a GitHub release"
+        type: boolean
+        default: false
+      release_tag:
+        description: "Release tag (only used when publishing)"
+        type: string
+        default: "latest-build"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            configure: ""
+            run_prefix: ""
+          # Cross build with clang (BoringSSL's arm64 assembly needs clang's assembler); tested under qemu.
+          - name: linux-arm64
+            configure: -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/toolchains/linux-aarch64.cmake
+            run_prefix: qemu-aarch64-static -L /usr/aarch64-linux-gnu
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cross toolchain (arm64)
+        if: matrix.name == 'linux-arm64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld gcc-aarch64-linux-gnu g++-aarch64-linux-gnu qemu-user-static
+
+      - name: Cache the fetched dependencies
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ hashFiles('cmake/ArsPandServerDependencies.cmake') }}
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DARSPANDSERVER_BUILD_TESTS=ON ${{ matrix.configure }}
+
+      - name: Build
+        run: cmake --build build --parallel 4
+
+      - name: Tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Check
+        run: |
+          file build/ArsPandServer
+          ldd build/ArsPandServer 2>&1 | head -2 || true
+          ${{ matrix.run_prefix }} build/ArsPandServer --help 2>&1 | head -3
+
+      - name: Package
+        run: |
+          mkdir -p dist/ArsPandServer-${{ matrix.name }}/bin
+          cp build/ArsPandServer dist/ArsPandServer-${{ matrix.name }}/bin/
+          cp README.md dist/ArsPandServer-${{ matrix.name }}/ 2>/dev/null || true
+          cd dist && tar czf ArsPandServer-${{ matrix.name }}.tar.gz ArsPandServer-${{ matrix.name }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ArsPandServer-${{ matrix.name }}
+          path: dist/ArsPandServer-${{ matrix.name }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: archives
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "ArsPandServer $TAG" --notes "Static executables (Linux x86_64, arm64)"
+          gh release upload "$TAG" archives/* --repo "$GITHUB_REPOSITORY" --clobber

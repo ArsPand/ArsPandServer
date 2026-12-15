@@ -1,0 +1,66 @@
+cmake_minimum_required(VERSION 3.16)
+
+project(ArsPandServer LANGUAGES C CXX)
+
+# ArsPandServer: the exit side of the ArsPand VPN tunnels (Linux only, built on netRector).
+#   ArsPandServer              the executable (fully static by default)
+#
+# Dependencies (cmake/ArsPandServerDependencies.cmake): BoringSSL and netRector, each taken from
+#   1. the option           -DARSPANDSERVER_<NAME>_DIR=<checkout>
+#   2. a sibling directory  <ArsPandServer>/../<name>
+#   3. GitHub               (shallow fetch into .deps/)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "ArsPandServer supports Linux only (netRector is built on epoll)")
+endif()
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+option(ARSPANDSERVER_STATIC "Link the executable fully static" ON)
+option(ARSPANDSERVER_BUILD_TESTS "Build the tests (ctest)" OFF)
+
+# BoringSSL always compiles with -ggdb: a Release build would carry debug info several times the size of the code
+foreach(_config RELEASE MINSIZEREL)
+    foreach(_lang C CXX)
+        string(APPEND CMAKE_${_lang}_FLAGS_${_config} " -g0")
+    endforeach()
+endforeach()
+
+include(cmake/ArsPandServerDependencies.cmake)
+
+add_executable(ArsPandServer
+    src/main.cpp
+    src/ServerApplication.cpp
+    src/ServerCommandLine.cpp
+    src/ServerStats.cpp
+    src/ServerTunnel.cpp
+    src/TargetConnection.cpp
+    src/UdpRelay.cpp
+    src/DestinationPolicy.cpp
+    src/WebSocketServerHandshake.cpp
+    src/Socks5RequestParser.cpp
+    src/Socks5Reply.cpp
+    src/findHeaderValue.cpp
+    src/parseUnsigned.cpp
+    src/splitHostPort.cpp
+    src/raiseFileDescriptorLimit.cpp
+    src/blockControlSignals.cpp
+)
+target_include_directories(ArsPandServer PRIVATE src)
+target_link_libraries(ArsPandServer PRIVATE netRector)
+target_compile_options(ArsPandServer PRIVATE -Wall -Wextra)
+if(ARSPANDSERVER_STATIC)
+    target_link_options(ArsPandServer PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
+install(TARGETS ArsPandServer RUNTIME DESTINATION bin)
+
+if(ARSPANDSERVER_BUILD_TESTS)
+    enable_testing()
+endif()
