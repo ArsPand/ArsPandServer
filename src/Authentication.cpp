@@ -1,6 +1,6 @@
 #include "Authentication.h"
 
-#include "LetterPacket.h"
+#include "AuthPacket.h"
 
 namespace Authentication {
 
@@ -22,7 +22,7 @@ bool decodeRequest(const std::string& content, std::string& username, std::strin
 
 std::string makeResponse(uint8_t status)
 {
-    return LetterPacket::encodeRandom(std::string(1, static_cast<char>(status)), 0, 24);
+    return AuthPacket::encodeRandom(std::string(1, static_cast<char>(status)), 0, 24);
 }
 
 } // namespace Authentication

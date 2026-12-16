@@ -1,7 +1,7 @@
 #include "ServerTunnel.h"
 
 #include "Authentication.h"
-#include "LetterPacket.h"
+#include "AuthPacket.h"
 #include "TargetConnection.h"
 
 #include "clsLog.h"
@@ -50,7 +50,7 @@ void ServerTunnel::handleOnData(const uint8_t* data, size_t length)
 }
 
 // The first bytes of a connection are either the handshake of the client or, when its header is empty, its login packet. A login
-// packet is recognised by what it is (capital letters only, a check that fits); everything else is a handshake, whatever it
+// packet is recognised by what it is (no byte of 255, a length and a check that fit); everything else is a handshake, whatever it
 // contains, and is answered at once: the client waits for the answer before it sends the login.
 void ServerTunnel::processHandshake(const uint8_t* data, size_t length)
 {
@@ -58,14 +58,14 @@ void ServerTunnel::processHandshake(const uint8_t* data, size_t length)
 
     size_t consumed = 0;
     std::string content;
-    switch (LetterPacket::parseAt(m_handshakeBuffer, 0, consumed, content)) {
-    case LetterPacket::Parse::Incomplete:
-        return;                                 // capital letters so far: the login of a client without handshake may still be arriving
+    switch (AuthPacket::parseAt(m_handshakeBuffer, 0, consumed, content)) {
+    case AuthPacket::Parse::Incomplete:
+        return;                                 // nothing contradicts a packet yet (fewer than 9 bytes, or the end is still to come): the login of a client without handshake may be arriving
 
-    case LetterPacket::Parse::Complete:
+    case AuthPacket::Parse::Complete:
         break;                                  // no handshake: the login is already here
 
-    case LetterPacket::Parse::Invalid:
+    case AuthPacket::Parse::Invalid:
         if (m_handshake.evaluate(m_handshakeBuffer) == HandshakeResult::Rejected) {
             rejectHandshake();
             return;
@@ -95,7 +95,7 @@ void ServerTunnel::processAuthentication()
     size_t start = 0;
     size_t consumed = 0;
     std::string content;
-    if (LetterPacket::scan(m_authBuffer, start, consumed, content) != LetterPacket::Scan::Found) {
+    if (AuthPacket::scan(m_authBuffer, start, consumed, content) != AuthPacket::Scan::Found) {
         if (m_authBuffer.size() > MaxBufferedBeforeLogin)
             refuseAuthentication("no login packet");
         return;

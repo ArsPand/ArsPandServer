@@ -7,7 +7,7 @@
 // The authentication step of a tunnel connection: after the handshake (when there is one) and before the first mux frame,
 // ArsPandCore sends the user name and password of the VPN account; the tunnel carries traffic only when ArsPandServer accepts them.
 //
-// Both messages are LetterPacket strings (LetterPacket.h): capital letters A..Z only, different every time and of different
+// Both messages are auth packets (AuthPacket.h): bytes in 0..254 (never 255), different every time and of different
 // length. Their content (the bytes inside the packet) is
 //
 //   client -> server   ULEN | UNAME (1..255 bytes) | PLEN | PASSWD (0..255 bytes)

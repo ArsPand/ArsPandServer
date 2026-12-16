@@ -13,7 +13,7 @@ This repository started as `example/mux-tunnelServer` of netRector (imported unc
 ## Connection phases
 
 1. **Handshake**: the client's header is **any bytes** (text with or without line ends, binary, blank lines inside); the server does not parse it and answers a `101` at once; ArsPandServer accepts every handshake.
-2. **Authentication**: the client sends the user name and password of the VPN account as a **letter packet** (a jumble of capital letters A..Z of a different size and content every time); the tunnel is used only when the server
+2. **Authentication**: the client sends the user name and password of the VPN account as an **auth packet** (a jumble of bytes 0..254 of a different size and content every time); the tunnel is used only when the server
    accepts them, otherwise the connection is closed. This version accepts any pair, or only the accounts given with `--user NAME:PASS`;
    the RADIUS authenticator (libEZRadius) and accounting will follow behind the same `Authenticator` interface.
 3. **Mux**: Yamux streams, each carrying a SOCKS5 request.
