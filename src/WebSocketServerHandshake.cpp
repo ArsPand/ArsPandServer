@@ -1,13 +1,8 @@
 #include "WebSocketServerHandshake.h"
 
-#include "findHeaderValue.h"
-
 #include <openssl/sha.h>
 
 namespace {
-
-constexpr size_t MaxRequestSize = 8192;
-constexpr unsigned char AuthVersion = 0x01;         // first byte of the authentication request (see Authentication.h)
 
 std::string base64(const unsigned char* data, size_t length)
 {
@@ -25,30 +20,30 @@ std::string base64(const unsigned char* data, size_t length)
     return out;
 }
 
-// the position after the first blank line (CRLF CRLF, LF LF, or a mix), or npos
-size_t endOfHeader(std::string_view text)
-{
-    for (size_t i = 0; i < text.size(); i++) {
-        if (text[i] != '\n')
-            continue;
-        size_t next = i + 1;
-        if (next < text.size() && text[next] == '\r')
-            next++;
-        if (next < text.size() && text[next] == '\n')
-            return next + 1;
-        if (next >= text.size())
-            return std::string_view::npos;      // the blank line may still arrive
-    }
-    return std::string_view::npos;
-}
+char lowerCase(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 
-// text a request may consist of: printable ASCII, tab, CR, LF and UTF-8 (high bytes); no control bytes
-bool looksLikeText(std::string_view text)
+// the value of "Sec-WebSocket-Key: <value>" anywhere in the bytes (a line that starts with the name, CR / LF end the value)
+bool findKey(std::string_view bytes, std::string_view& value)
 {
-    for (unsigned char c : text)
-        if (c < 0x20 && c != '\t' && c != '\r' && c != '\n')
-            return false;
-    return true;
+    static const std::string_view name = "sec-websocket-key:";
+    for (size_t i = 0; i + name.size() <= bytes.size(); i++) {
+        if (i > 0 && bytes[i - 1] != '\n')
+            continue;
+        size_t k = 0;
+        while (k < name.size() && lowerCase(bytes[i + k]) == name[k])
+            k++;
+        if (k != name.size())
+            continue;
+        size_t begin = i + name.size();
+        while (begin < bytes.size() && (bytes[begin] == ' ' || bytes[begin] == '\t'))
+            begin++;
+        size_t end = begin;
+        while (end < bytes.size() && bytes[end] != '\r' && bytes[end] != '\n' && end - begin < 128)
+            end++;
+        value = bytes.substr(begin, end - begin);
+        return !value.empty();
+    }
+    return false;
 }
 
 } // namespace
@@ -73,14 +68,14 @@ std::string WebSocketServerHandshake::acceptValue(std::string_view key)
     return base64(digest, sizeof digest);
 }
 
-std::string WebSocketServerHandshake::makeResponse(std::string_view request) const
+std::string WebSocketServerHandshake::makeResponse(std::string_view received) const
 {
     std::string response = "HTTP/1.1 101 Switching Protocols\r\n"
                            "upgrade: websocket\r\n";
     std::string_view key;
     if (!m_fixedAccept.empty())
         response += "Sec-WebSocket-Accept: " + m_fixedAccept + "\r\n";
-    else if (findHeaderValue(request, "Sec-WebSocket-Key", key) && !key.empty())
+    else if (findKey(received, key))
         response += "Sec-WebSocket-Accept: " + acceptValue(key) + "\r\n";
     for (const std::string& header : m_responseHeaders)
         response += header + "\r\n";
@@ -88,32 +83,12 @@ std::string WebSocketServerHandshake::makeResponse(std::string_view request) con
     return response;
 }
 
-HandshakeResult WebSocketServerHandshake::evaluate(std::string_view received, size_t& consumed, std::string& response) const
+HandshakeResult WebSocketServerHandshake::evaluate(std::string_view received) const
 {
-    if (received.empty())
-        return HandshakeResult::Incomplete;
-
-    if (static_cast<unsigned char>(received[0]) == AuthVersion)
-        return HandshakeResult::NoHandshake;
-
-    const size_t end = endOfHeader(received);
-    if (end == std::string_view::npos) {
-        if (received.size() > MaxRequestSize || !looksLikeText(received))
-            return HandshakeResult::Rejected;
-        return HandshakeResult::Incomplete;
-    }
-
-    consumed = end;
-    const std::string_view request = received.substr(0, consumed);
-    if (!looksLikeText(request))
-        return HandshakeResult::Rejected;
-
     if (!m_expectedKey.empty()) {
         std::string_view value;
-        if (!findHeaderValue(request, "Sec-WebSocket-Key", value) || value != m_expectedKey)
+        if (!findKey(received, value) || value != m_expectedKey)
             return HandshakeResult::Rejected;
     }
-
-    response = makeResponse(request);
     return HandshakeResult::Accepted;
 }

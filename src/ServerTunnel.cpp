@@ -1,6 +1,7 @@
 #include "ServerTunnel.h"
 
 #include "Authentication.h"
+#include "LetterPacket.h"
 #include "TargetConnection.h"
 
 #include "clsLog.h"
@@ -48,65 +49,63 @@ void ServerTunnel::handleOnData(const uint8_t* data, size_t length)
     }
 }
 
+// The first bytes of a connection are either the handshake of the client or, when its header is empty, its login packet. A login
+// packet is recognised by what it is (capital letters only, a check that fits); everything else is a handshake, whatever it
+// contains, and is answered at once: the client waits for the answer before it sends the login.
 void ServerTunnel::processHandshake(const uint8_t* data, size_t length)
 {
     m_handshakeBuffer.append(reinterpret_cast<const char*>(data), length);
 
     size_t consumed = 0;
-    std::string response;
-    switch (m_handshake.evaluate(m_handshakeBuffer, consumed, response)) {
-    case HandshakeResult::Incomplete:
-        break;
+    std::string content;
+    switch (LetterPacket::parseAt(m_handshakeBuffer, 0, consumed, content)) {
+    case LetterPacket::Parse::Incomplete:
+        return;                                 // capital letters so far: the login of a client without handshake may still be arriving
 
-    case HandshakeResult::Accepted: {
+    case LetterPacket::Parse::Complete:
+        break;                                  // no handshake: the login is already here
+
+    case LetterPacket::Parse::Invalid:
+        if (m_handshake.evaluate(m_handshakeBuffer) == HandshakeResult::Rejected) {
+            rejectHandshake();
+            return;
+        }
+        const std::string response = m_handshake.makeResponse(m_handshakeBuffer);
         if (!send(response.data(), response.size())) {
             close(true);
             return;
         }
-        std::string pending = m_handshakeBuffer.substr(consumed);
-        std::string().swap(m_handshakeBuffer);
-        beginAuthentication(std::move(pending));
         break;
     }
 
-    case HandshakeResult::NoHandshake: {
-        std::string pending;
-        pending.swap(m_handshakeBuffer);
-        beginAuthentication(std::move(pending));
-        break;
-    }
-
-    case HandshakeResult::Rejected:
-        rejectHandshake();
-        break;
-    }
-}
-
-void ServerTunnel::beginAuthentication(std::string pending)
-{
+    // what came in with the first bytes may include (the rest of) the handshake and the login: the login is searched in it
     m_state = State::AwaitingAuth;
     setIdleTimeout(m_config.handshakeTimeoutSeconds);       // one budget for the handshake and the authentication together
-    m_authBuffer = std::move(pending);
+    m_authBuffer = std::move(m_handshakeBuffer);
+    std::string().swap(m_handshakeBuffer);
     processAuthentication();
 }
 
-// The authentication request is complete: ask the authenticator. A refusal answers {0x01, 0x01} and closes the connection; an
-// acceptance answers {0x01, 0x00} and the mux protocol starts right after it.
+// Searches the login packet in what has arrived (bytes before it are the handshake and are skipped), asks the authenticator, and
+// answers with a packet: accepted, and the mux protocol starts right after the login; or refused, and the connection is closed.
 void ServerTunnel::processAuthentication()
 {
+    constexpr size_t MaxBufferedBeforeLogin = 16384;
+
+    size_t start = 0;
     size_t consumed = 0;
+    std::string content;
+    if (LetterPacket::scan(m_authBuffer, start, consumed, content) != LetterPacket::Scan::Found) {
+        if (m_authBuffer.size() > MaxBufferedBeforeLogin)
+            refuseAuthentication("no login packet");
+        return;
+    }
+
     std::string username;
     std::string password;
-    switch (Authentication::parseRequest(m_authBuffer, consumed, username, password)) {
-    case Authentication::ParseResult::Incomplete:
+    if (!Authentication::decodeRequest(content, username, password)) {
+        refuseAuthentication("not a login");
         return;
-
-    case Authentication::ParseResult::Invalid:
-        refuseAuthentication("not an authentication request");
-        return;
-
-    case Authentication::ParseResult::Complete:
-        break;
     }
 
     std::string peerAddress;
@@ -129,7 +128,7 @@ void ServerTunnel::processAuthentication()
         return;
     }
 
-    std::string pending = m_authBuffer.substr(consumed);
+    std::string pending = m_authBuffer.substr(start + consumed);
     std::string().swap(m_authBuffer);
     establish(username, std::move(pending));
 }

@@ -11,24 +11,27 @@
 
 // Server side of the handshake that precedes the authentication and the mux protocol.
 //
-// ArsPandCore sends the header the VPN server gave it (the "header" of a config), so the request can be ANY text that ends
-// with a blank line: "SSH /x7Kd/ HTTP/1.1", "GET / HTTP/1.1 ... Upgrade: websocket", line ends CRLF or LF only. The server accepts all
-// of them and answers
+// ArsPandCore sends the header the VPN server gave it (the "header" of a config), as it is: any bytes. It may be an HTTP-like text
+// ("SSH /x7Kd/ HTTP/1.1 ..."), with CRLF or LF or no line ends at all, binary, even contain blank lines in the middle. The server
+// therefore does not parse it and does not look for its end: the client sends it first and WAITS for the answer, so everything that
+// arrives before the answer is the handshake. The server answers as soon as the first bytes have arrived
 //
 //   HTTP/1.1 101 Switching Protocols
 //   upgrade: websocket
-//   Sec-WebSocket-Accept: <base64(sha1(key + GUID))>      only when the request has a Sec-WebSocket-Key (RFC 6455)
+//   Sec-WebSocket-Accept: <base64(sha1(key + GUID))>      only when the bytes contain "Sec-WebSocket-Key: ..." (RFC 6455)
 //
-// A client whose header is empty sends no handshake: its first byte is the version byte of the authentication request
-// (0x01), which is never part of a text request. Only the --ws-key option makes the server picky.
-// Instances are immutable and shared by all tunnels.
+// and the rest of a handshake that arrives later (a long header in several segments) is skipped when the login packet is
+// searched (ServerTunnel). A client that sends no handshake (empty header) starts with its login packet; ServerTunnel recognises
+// that before the answer is made. Only --ws-key makes the server refuse handshakes. Instances are immutable and shared by all tunnels.
 class WebSocketServerHandshake {
 public:
     explicit WebSocketServerHandshake(const ServerConfig& config);
 
-    // Inspects the bytes received so far. On Accepted `consumed` is the size of the request (including the blank line; bytes
-    // after it already belong to the authentication request) and `response` the bytes to send back.
-    HandshakeResult evaluate(std::string_view received, size_t& consumed, std::string& response) const;
+    // The handshake bytes that arrived first. Rejected only when --ws-key is set and the bytes do not carry that key.
+    HandshakeResult evaluate(std::string_view received) const;
+
+    // The 101 answer for these bytes.
+    std::string makeResponse(std::string_view received) const;
 
     const std::string& rejectResponse() const { return m_rejectResponse; }
 
@@ -36,8 +39,6 @@ public:
     static std::string acceptValue(std::string_view key);
 
 private:
-    std::string makeResponse(std::string_view request) const;
-
     std::string m_expectedKey;
     std::string m_fixedAccept;                  // --ws-accept: sent instead of the computed value
     std::vector<std::string> m_responseHeaders;

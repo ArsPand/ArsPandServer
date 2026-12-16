@@ -4,10 +4,10 @@ One tunnel is one TCP connection (wrapped in TLS when the server entry says `"pr
 
 ```
 client                                         server
-  |  1. handshake request  (text, optional)  ->  |
+  |  1. handshake  (any bytes, optional)     ->  |
   |  <-  101 Switching Protocols                 |
-  |  2. user name + password                 ->  |
-  |  <-  0x01 0x00   (accepted)                  |
+  |  2. login packet (letters A..Z)          ->  |
+  |  <-  answer packet (letters A..Z)            |      accepted, or refused and the connection is closed
   |  3. mux frames (Yamux) in both directions    |
 ```
 
@@ -16,45 +16,70 @@ Nothing of phase 3 is sent or interpreted before phase 2 was accepted.
 ## 1. Handshake
 
 The client sends the **header** of the server entry it connected with (the Base64 `header` of a config of the VPN API, sent as it is; `[random=a,b]`
-inside it is replaced by a random string of a to b letters and digits for every connection). It looks like an HTTP request, but it can be any text that ends with a
-blank line, with CRLF or bare LF line ends, e.g.
-
-```
-SSH /x7KdQ2pLm/ HTTP/1.1
-Host: mojz.ir
-Upgrade: websocket
-
-```
-
-**ArsPandServer accepts every such request** (printable text, at most 8 KiB, ending with a blank line) and answers
+inside it is replaced by a random string of a to b letters and digits for every connection). It is **any bytes**: an HTTP-like text with CRLF or LF line
+ends, a text without any line end, a binary blob, a text with blank lines (`\r\n\r\n`) in the middle. The server does **not parse it and does not look for
+its end**. The client sends it first and waits for the answer, so whatever the first read brings is the handshake, and the server answers at once:
 
 ```
 HTTP/1.1 101 Switching Protocols
 upgrade: websocket
-Sec-WebSocket-Accept: <base64(sha1(key + 258EAFA5-E914-47DA-95CA-C5AB0DC85B11))>     only when the request has a Sec-WebSocket-Key (RFC 6455)
+Sec-WebSocket-Accept: <base64(sha1(key + 258EAFA5-E914-47DA-95CA-C5AB0DC85B11))>     only when the bytes contain "Sec-WebSocket-Key: ..." (RFC 6455)
 
 ```
 
-`--ws-key KEY` makes it accept only requests with that key; `--ws-accept VALUE` sends a fixed Accept value; `--response-header LINE` adds headers.
-Binary data or an over-long request gets `404 Not Found` and the connection is closed. The client treats anything but `HTTP/1.1 101` as a refusal.
+`--ws-key KEY` is the only thing that makes the server refuse a handshake (`404`, closed): the bytes must contain that key. `--ws-accept VALUE` sends a
+fixed Accept value; `--response-header LINE` adds headers. The client treats anything but `HTTP/1.1 101` as a refusal.
 
-**No handshake:** a server entry with an empty `header` means the client sends no request. The server recognises that by the first byte: the
-authentication request starts with `0x01`, which is never the first byte of a text request.
+If the handshake is longer than one read (a long header in several segments), the rest arrives behind the 101 and is skipped: the login packet is
+*searched* in what arrives (see 2), bytes in front of it are ignored.
 
-## 2. Authentication (user name and password)
+**No handshake:** a server entry with an empty `header` means the client sends no handshake and starts with its login packet. The server recognises it by
+what the bytes are: a valid login packet (letters only, with a matching check, see below) at offset 0. In that case no 101 is sent. The login answer is the
+first thing the client receives.
 
-The username and password of the VPN account (the ones the app signed in with) are sent before the tunnel carries anything. The messages are those of
-the SOCKS5 user name / password sub-negotiation (RFC 1929), straight on the tunnel connection:
+*Limitation:* a handshake that consists only of capital letters A..Z and is shorter than a login packet cannot be told from the first bytes of a packet,
+so the server waits for more (until the handshake timeout). Use a header with a space, a digit, a lowercase letter or any other byte.
+
+## 2. Login (user name and password)
+
+The user name and password of the VPN account (the ones the app signed in with) are sent before the tunnel carries anything. Both messages are
+**letter packets**: a string of capital letters A..Z only, jumbled, with a **different length and different letters every time**, so that no two logins
+(and no two answers) look alike. It has no magic bytes, no fixed header and no delimiter. This is obfuscation, **not encryption**: it hides nothing from
+somebody who knows the format. The password is protected on the wire only by TLS.
+
+The content inside a packet:
 
 ```
-client -> server   0x01 | ULEN | UNAME | PLEN | PASSWD         ULEN 1..255, PLEN 0..255, raw bytes (UTF-8)
-server -> client   0x01 | STATUS                               0x00 accepted; any other value refused
+client -> server   ULEN | UNAME | PLEN | PASSWD              ULEN 1..255, PLEN 0..255, raw bytes (UTF-8)
+server -> client   STATUS                                     0 = accepted; any other value = refused
 ```
 
-* Accepted: the mux frames follow at once (the client may send them right behind its request; the server handles bytes that arrive in the same read).
-* Refused: the server sends `0x01 0x01` and closes the connection; the client closes the tunnel connection it opened (nothing else is sent) and does not
-  use it. A request that is not well formed (wrong version byte, empty user name) is answered the same way.
-* One timer covers handshake and authentication (`--handshake-timeout`, default 10 s); a connection that does not finish both is dropped.
+### Letter packet format
+
+Digits are base 26: `digit = letter - 'A'`, most significant first. All numbers below are digits.
+
+```
+packet  = SALT (4) | BODY
+BODY[i] = (PLAIN[i] + KEY[i]) mod 26
+PLAIN   = LEN3 (3: M, the payload size in digits) | P (M) | CHECK (6)
+P       = LEN2 (2: n, the content size in bytes) | n x (byte / 26, byte % 26) | PADDING (random digits, 0..256)
+KEY     = xorshift32 stream: state = (salt * 2654435761 + 0x9E3779B9) | 1   (32 bit, salt = the 4 SALT digits as a number)
+          each step  x ^= x << 13;  x ^= x >> 17;  x ^= x << 5;  KEY[i] = (x >> 8) mod 26
+CHECK   = FNV-1a 32 bit (offset 2166136261, prime 16777619) over the 4 SALT digits and the digits of LEN3 | P, mod 26^6
+```
+
+Content is at most 512 bytes. A receiver finds a packet by trying it at an offset: letters only, the sizes fit, the check matches. The request carries 0..96
+digits of random padding, the answer 0..24. `src/LetterPacket.{h,cpp}` is the implementation, `tests/letterpacket.py` an independent one; both
+produce `HAQIZAIVKJRPRNCOIJZKMGKVFOYMRFJQRGKZGKULDMRFEENQXNP` for the content `05 "alice" 06 "secret"`, salt 123456 and padding 3,1,4,1,5,9,2,6,5,3.
+
+### Behaviour
+
+* The server looks for the first valid packet in everything that has arrived after the handshake, so a handshake of any shape in front of it does no harm.
+* Accepted: the server answers with a packet whose content is `00`, and the mux frames follow at once (the client may send them right behind its login;
+  the server handles bytes that arrive in the same read).
+* Refused: the server sends a packet whose content is `01` and closes the connection; the client closes the tunnel connection it opened and does not use it.
+  A packet that is not a login (empty user name, lengths that do not add up) is answered the same way. More than 16 KiB without a login packet is refused as well.
+* One timer covers handshake and login (`--handshake-timeout`, default 10 s); a connection that does not finish both is dropped.
 * The password is never logged. The refusal is logged with the user name and the peer address.
 
 This version of ArsPandServer decides with the **local authenticator** (`src/Authenticator.h`): without `--user` every user name and password is accepted;
