@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Tests ArsPandServer as a black box: handshake of any shape, the user name / password step, then a yamux ping and a
-SOCKS5 CONNECT through a mux stream to a local echo server.
+"""Tests ArsPandServer as a black box: a handshake of any shape (binary, without line ends, with blank lines inside, in pieces),
+the login packet (letters A..Z of a different size and content every time), then a yamux ping and a SOCKS5 CONNECT through a mux
+stream to a local echo server.
 
 usage: serverTest.py <path of ArsPandServer>
 """
@@ -13,6 +14,9 @@ import subprocess
 import sys
 import threading
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import letterpacket as lp
 
 failures = []
 
@@ -31,9 +35,21 @@ def free_port():
     return port
 
 
-def auth_request(user, password):
-    user, password = user.encode(), password.encode()
-    return bytes([1, len(user)]) + user + bytes([len(password)]) + password
+def read_answer(sock, timeout=5.0):
+    """reads one letter-packet answer: True accepted, False refused, None nothing (or not an answer) within the timeout"""
+    sock.settimeout(timeout)
+    data = b""
+    while True:
+        verdict = lp.decode_response(data) if data else None
+        if verdict is not None:
+            return verdict
+        try:
+            chunk = sock.recv(4096)
+        except (socket.timeout, OSError):
+            return None
+        if not chunk:
+            return False if data else None
+        data += chunk
 
 
 def read_exact(sock, count, timeout=5.0):
@@ -106,9 +122,18 @@ HANDSHAKES = {
     "plain GET": b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n",
     "websocket upgrade with a key": b"GET /chat HTTP/1.1\r\nHost: s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                                     b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
-    "one line only": b"HELLO\r\n\r\n",
-    "mixed line ends": b"X / Y\r\nA: b\n\r\n",
+    "no line end at all": b"SSH /x7Kd/ HTTP/1.1 Host: mojz.ir Upgrade: websocket",
+    "blank lines in the middle": b"GET / HTTP/1.1\r\n\r\nHost: a\r\n\r\n\r\nX: y\r\n\r\n",
+    "binary": bytes([0x16, 0x03, 0x01, 0x00, 0xA5, 0x01, 0x00, 0x00, 0xA1, 0x03, 0x03]) + bytes(range(0, 60)),
+    "binary with a NUL and no newline": b"\x00\x01\x02\xfe\xff-not-a-header-",
+    "one short line": b"hello world",
 }
+
+
+def read_101(sock):
+    answer = read_until(sock, b"\r\n\r\n")
+    check(answer.startswith(b"HTTP/1.1 101 "), "answer %r" % answer[:80])
+    return answer
 
 
 def check_handshakes(binary):
@@ -116,48 +141,79 @@ def check_handshakes(binary):
     for name, request in HANDSHAKES.items():
         sock = server.connect()
         sock.sendall(request)
-        answer = read_until(sock, b"\r\n\r\n")
-        check(answer.startswith(b"HTTP/1.1 101 "), "%s: answer %r" % (name, answer))
-        if b"Sec-WebSocket-Key" in request:
-            key = [l for l in request.replace(b"\r", b"").split(b"\n") if l.lower().startswith(b"sec-websocket-key")][0].split(b":")[1].strip()
+        answer = read_101(sock)
+        keys = [l for l in request.replace(b"\r", b"").split(b"\n") if l.lower().startswith(b"sec-websocket-key")]
+        if keys:
+            key = keys[0].split(b":")[1].strip()
             expected = base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
             check(b"Sec-WebSocket-Accept: " + expected + b"\r\n" in answer, "%s: accept value %r" % (name, answer))
         else:
             check(b"Sec-WebSocket-Accept" not in answer, "%s: accept without a key: %r" % (name, answer))
-        sock.sendall(auth_request("anyone", "anything"))
-        check(read_exact(sock, 2) == b"\x01\x00", "%s: login not accepted" % name)
+        sock.sendall(lp.request("anyone", "anything"))
+        check(read_answer(sock) is True, "%s: login not accepted" % name)
         sock.close()
 
-    # the request arrives in small pieces
+    # the handshake arrives in small pieces, the login in single bytes
     sock = server.connect()
     request = HANDSHAKES["ssh-like, random path, CRLF"]
     for i in range(0, len(request), 7):
         sock.sendall(request[i:i + 7])
         time.sleep(0.01)
-    check(read_until(sock, b"\r\n\r\n").startswith(b"HTTP/1.1 101 "), "handshake in pieces")
-    login = auth_request("bytewise", "pw")
+    read_101(sock)
+    login = lp.request("bytewise", "pw")
     for i in range(len(login)):
         sock.sendall(login[i:i + 1])
+        time.sleep(0.005)
+    check(read_answer(sock) is True, "login in single bytes")
+    sock.close()
+
+    # an empty header: no handshake, the login is the first thing, and no 101 comes back
+    sock = server.connect()
+    sock.sendall(lp.request("nohandshake", "pw"))
+    check(read_answer(sock) is True, "no handshake: login accepted at once")
+    sock.close()
+    sock = server.connect()
+    login = lp.request("nohandshake2", "pw")
+    for i in range(0, len(login), 5):
+        sock.sendall(login[i:i + 5])
         time.sleep(0.01)
-    check(read_exact(sock, 2) == b"\x01\x00", "login in single bytes")
+    check(read_answer(sock) is True, "no handshake, login in pieces")
     sock.close()
 
-    # an empty header: no handshake, the login is the first thing
+    # the handshake and the login in ONE segment, then mux bytes right behind the login
     sock = server.connect()
-    sock.sendall(auth_request("nohandshake", "pw"))
-    check(read_exact(sock, 2) == b"\x01\x00", "no handshake: login accepted at once")
-    sock.close()
-
-    # the request and the login in ONE segment, then mux bytes right behind the login
-    sock = server.connect()
-    sock.sendall(HANDSHAKES["plain GET"] + auth_request("u", "p") + frame(2, 1, 0, 0x2A))
+    sock.sendall(HANDSHAKES["blank lines in the middle"] + lp.request("u", "p") + frame(2, 1, 0, 0x2A))
     data = read_until(sock, b"\r\n\r\n")
+    check(data.startswith(b"HTTP/1.1 101 "), "pipelined: 101")
     rest = data.split(b"\r\n\r\n", 1)[1]
-    while len(rest) < 2 + 12:
+    sock.settimeout(5)
+    while True:
+        r = lp.parse_at(rest, 0)
+        if r[0] == "complete" and len(rest) >= r[1] + 12:
+            break
+        if r[0] == "invalid":
+            break
         rest += sock.recv(4096)
-    check(rest[:2] == b"\x01\x00", "pipelined: login answer")
-    check(rest[2:14] == frame(2, 2, 0, 0x2A), "pipelined: ping answered after the login: %r" % rest[2:14])
+    check(r[0] == "complete" and r[2] == b"\x00", "pipelined: login answer")
+    check(rest[r[1]:r[1] + 12] == frame(2, 2, 0, 0x2A), "pipelined: ping answered after the login: %r" % rest[r[1]:r[1] + 12])
     sock.close()
+
+    # the answers (and with them the data of the packets) differ in size and in content every time
+    answers = []
+    for i in range(40):
+        sock = server.connect()
+        sock.sendall(HANDSHAKES["plain GET"])
+        read_101(sock)
+        sock.sendall(lp.request("same", "same"))
+        sock.settimeout(5)
+        data = b""
+        while lp.parse_at(data, 0)[0] == "incomplete":
+            data += sock.recv(4096)
+        answers.append(data)
+        sock.close()
+    check(len({len(a) for a in answers}) > 5, "answer sizes vary: %s" % sorted({len(a) for a in answers}))
+    check(len(set(answers)) == len(answers), "no two answers are equal")
+    check(all(a.isalpha() and a.isupper() for a in answers), "answers are letters A..Z only")
     output = server.stop()
     check("login of" not in output, "unexpected refusals: %s" % output)
 
@@ -169,56 +225,72 @@ def check_refusals(binary):
         sock = server.connect()
         if handshake:
             sock.sendall(HANDSHAKES["plain GET"])
-            read_until(sock, b"\r\n\r\n")
-        sock.sendall(auth_request(user, password))
-        answer = read_exact(sock, 2)
-        return sock, answer
+            read_101(sock)
+        sock.sendall(lp.request(user, password))
+        return sock, read_answer(sock)
 
     sock, answer = login("alice", "secret")
-    check(answer == b"\x01\x00", "alice accepted: %r" % answer)
+    check(answer is True, "alice accepted: %r" % answer)
     sock.close()
     sock, answer = login("bob", "p:with:colons")
-    check(answer == b"\x01\x00", "bob (colons in the password) accepted: %r" % answer)
+    check(answer is True, "bob (colons in the password) accepted: %r" % answer)
     sock.close()
-    sock, answer = login("alice", "wrong", handshake=False)
-    check(answer == b"\x01\x01" and closed_by_peer(sock), "wrong password: %r and closed" % answer)
-    sock.close()
-    sock, answer = login("alic", "secret")
-    check(answer == b"\x01\x01" and closed_by_peer(sock), "wrong user: %r and closed" % answer)
-    sock.close()
-    sock, answer = login("alice", "")
-    check(answer == b"\x01\x01" and closed_by_peer(sock), "empty password: %r" % answer)
-    sock.close()
-    sock, answer = login("alice", "secret2")
-    check(answer == b"\x01\x01", "password with a suffix: %r" % answer)
-    sock.close()
-
-    # mux frames without a login, and a user name of length 0
-    for name, junk in (("mux frame first", frame(2, 1, 0, 1)), ("empty user name", b"\x01\x00\x00")):
-        sock = server.connect()
-        sock.sendall(HANDSHAKES["plain GET"])
-        read_until(sock, b"\r\n\r\n")
-        sock.sendall(junk)
-        answer = read_exact(sock, 2)
-        check(answer == b"\x01\x01" and closed_by_peer(sock), "%s: %r" % (name, answer))
+    for name, user, password, handshake in (("wrong password", "alice", "wrong", False), ("wrong user", "alic", "secret", True),
+                                             ("empty password", "alice", "", True), ("password with a suffix", "alice", "secret2", True)):
+        sock, answer = login(user, password, handshake)
+        check(answer is False and closed_by_peer(sock), "%s: %r and closed" % (name, answer))
         sock.close()
 
-    # binary garbage instead of a handshake
-    sock = server.connect()
-    sock.sendall(b"\x16\x03\x01\x00\xa5" + b"\x00" * 40)
-    check(read_until(sock, b"\r\n\r\n").startswith(b"HTTP/1.1 404") and closed_by_peer(sock), "binary garbage is refused")
-    sock.close()
+    # packets that are packets but not logins: an empty user name, lengths that do not add up
+    for name, content in (("empty user name", b"\x00\x00"), ("lengths do not add up", b"\x05ab\x01x"), ("a single byte", b"\x01")):
+        sock = server.connect()
+        sock.sendall(HANDSHAKES["plain GET"])
+        read_101(sock)
+        sock.sendall(lp.encode_random(content, 0, 40))
+        check(read_answer(sock) is False and closed_by_peer(sock), "%s: refused and closed" % name)
+        sock.close()
 
-    # a handshake that never ends, a login that never ends: dropped after --handshake-timeout (2 s)
-    sock = server.connect()
-    sock.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n")
-    start = time.time()
-    check(closed_by_peer(sock, 8) and time.time() - start < 6, "unfinished handshake is dropped")
-    sock.close()
+    # a letter packet with one letter changed is not a packet at all (nothing to find): dropped after --handshake-timeout
     sock = server.connect()
     sock.sendall(HANDSHAKES["plain GET"])
-    read_until(sock, b"\r\n\r\n")
-    sock.sendall(b"\x01\x05al")
+    read_101(sock)
+    broken = bytearray(lp.request("alice", "secret"))
+    broken[10] = 65 + (broken[10] - 65 + 1) % 26
+    sock.sendall(bytes(broken))
+    start = time.time()
+    check(closed_by_peer(sock, 8) and time.time() - start < 6, "a damaged login packet is never accepted")
+    sock.close()
+
+    # more than 16 KiB and still no login: refused and closed at once
+    sock = server.connect()
+    sock.sendall(HANDSHAKES["plain GET"])
+    read_101(sock)
+    sock.sendall(b"\x00" * 20000)
+    check(read_answer(sock) is False and closed_by_peer(sock), "no login within 16 KiB: refused")
+    sock.close()
+
+    # binary garbage is a handshake like any other (a 101) and then nothing follows: dropped after --handshake-timeout (2 s)
+    sock = server.connect()
+    sock.sendall(b"\x16\x03\x01\x00\xa5" + b"\x00" * 40)
+    read_101(sock)
+    start = time.time()
+    check(closed_by_peer(sock, 8) and time.time() - start < 6, "no login after the handshake: dropped")
+    sock.close()
+
+    # mux frames without a login: nothing is processed, the connection times out
+    sock = server.connect()
+    sock.sendall(HANDSHAKES["plain GET"])
+    read_101(sock)
+    sock.sendall(frame(2, 1, 0, 1))
+    start = time.time()
+    check(closed_by_peer(sock, 8) and time.time() - start < 6, "mux frame without a login is never answered")
+    sock.close()
+
+    # a login that never ends
+    sock = server.connect()
+    sock.sendall(HANDSHAKES["plain GET"])
+    read_101(sock)
+    sock.sendall(lp.request("alice", "secret")[:20])
     start = time.time()
     check(closed_by_peer(sock, 8) and time.time() - start < 6, "unfinished login is dropped")
     sock.close()
@@ -252,9 +324,9 @@ def check_socks_through_mux(binary):
     server = Server(binary, "--user", "alice:secret")
     sock = server.connect()
     sock.sendall(HANDSHAKES["ssh-like, random path, CRLF"])
-    read_until(sock, b"\r\n\r\n")
-    sock.sendall(auth_request("alice", "secret"))
-    check(read_exact(sock, 2) == b"\x01\x00", "mux: login")
+    read_101(sock)
+    sock.sendall(lp.request("alice", "secret"))
+    check(read_answer(sock) is True, "mux: login")
 
     sock.sendall(frame(2, 1, 0, 7))                                     # ping
     check(read_exact(sock, 12) == frame(2, 2, 0, 7), "mux: ping answered")

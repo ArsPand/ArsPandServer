@@ -13,9 +13,9 @@
 
 // One accepted tunnel connection from ArsPandCore (possibly through a CDN).
 //
-//   1. handshake       any text request ending with a blank line is answered with a 101 (or nothing is sent when the client
-//                      sends none)
-//   2. authentication  the user name and password of the client (Authentication.h); refused = the connection is closed
+//   1. handshake       whatever the client sends first is answered with a 101 (nothing is sent when the client has no handshake and
+//                      starts with its login)
+//   2. authentication  the login packet (letters A..Z, Authentication.h / LetterPacket.h) with the user name and password; refused = closed
 //   3. mux             only now frames are interpreted; every new stream becomes a TargetConnection
 class ServerTunnel : public netrector::MultiplexedTunnel {
 public:
@@ -40,7 +40,6 @@ private:
     static void handleNewStream(void* argument, uint32_t streamId, Stream* stream);
 
     void processHandshake(const uint8_t* data, size_t length);
-    void beginAuthentication(std::string pending);
     void processAuthentication();
     void establish(const std::string& username, std::string pending);
     void rejectHandshake();
