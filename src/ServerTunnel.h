@@ -15,7 +15,7 @@
 //
 //   1. handshake       whatever the client sends first is answered with a 101 (nothing is sent when the client has no handshake and
 //                      starts with its login)
-//   2. authentication  the login packet (letters A..Z, Authentication.h / LetterPacket.h) with the user name and password; refused = closed
+//   2. authentication  the login packet (bytes 0..254, Authentication.h / AuthPacket.h) with the user name and password; refused = closed
 //   3. mux             only now frames are interpreted; every new stream becomes a TargetConnection
 class ServerTunnel : public netrector::MultiplexedTunnel {
 public:

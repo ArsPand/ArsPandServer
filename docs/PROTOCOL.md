@@ -6,8 +6,8 @@ One tunnel is one TCP connection (wrapped in TLS when the server entry says `"pr
 client                                         server
   |  1. handshake  (any bytes, optional)     ->  |
   |  <-  101 Switching Protocols                 |
-  |  2. login packet (letters A..Z)          ->  |
-  |  <-  answer packet (letters A..Z)            |      accepted, or refused and the connection is closed
+  |  2. login packet (bytes 0..254)          ->  |
+  |  <-  answer packet (bytes 0..254)            |      accepted, or refused and the connection is closed
   |  3. mux frames (Yamux) in both directions    |
 ```
 
@@ -34,18 +34,19 @@ If the handshake is longer than one read (a long header in several segments), th
 *searched* in what arrives (see 2), bytes in front of it are ignored.
 
 **No handshake:** a server entry with an empty `header` means the client sends no handshake and starts with its login packet. The server recognises it by
-what the bytes are: a valid login packet (letters only, with a matching check, see below) at offset 0. In that case no 101 is sent. The login answer is the
-first thing the client receives.
+what the bytes are: a valid login packet (no byte of 255, a length and checks that fit, see below) at offset 0. In that case no 101 is sent. The login
+answer is the first thing the client receives.
 
-*Limitation:* a handshake that consists only of capital letters A..Z and is shorter than a login packet cannot be told from the first bytes of a packet,
-so the server waits for more (until the handshake timeout). Use a header with a space, a digit, a lowercase letter or any other byte.
+*Limitation:* the server decides from the first bytes. A handshake shorter than 9 bytes that contains no byte of 255 cannot be told from the beginning
+of a login packet, so the server waits for more (until the handshake timeout). Use a header of at least 9 bytes (or one with a 0xFF byte). For longer
+handshakes the chance that they look like a packet is about 1 in 10^9 per connection.
 
 ## 2. Login (user name and password)
 
 The user name and password of the VPN account (the ones the app signed in with) are sent before the tunnel carries anything. Both messages are
-**letter packets**: a string of capital letters A..Z only, jumbled, with a **different length and different letters every time**, so that no two logins
-(and no two answers) look alike. It has no magic bytes, no fixed header and no delimiter. This is obfuscation, **not encryption**: it hides nothing from
-somebody who knows the format. The password is protected on the wire only by TLS.
+**auth packets**: a string of bytes in the range **0..254** (the value 255 never appears), with a **different length and different bytes every time**, so
+that no two logins (and no two answers) look alike. It has no magic bytes, no fixed header and no delimiter. This is obfuscation, **not encryption**: it
+hides nothing from somebody who knows the format. The password is protected on the wire only by TLS.
 
 The content inside a packet:
 
@@ -54,23 +55,26 @@ client -> server   ULEN | UNAME | PLEN | PASSWD              ULEN 1..255, PLEN 0
 server -> client   STATUS                                     0 = accepted; any other value = refused
 ```
 
-### Letter packet format
+### Auth packet format
 
-Digits are base 26: `digit = letter - 'A'`, most significant first. All numbers below are digits.
+Digits are bytes 0..254, numbers are written in base 255, most significant digit first. All numbers below are digits.
 
 ```
 packet  = SALT (4) | BODY
-BODY[i] = (PLAIN[i] + KEY[i]) mod 26
-PLAIN   = LEN3 (3: M, the payload size in digits) | P (M) | CHECK (6)
-P       = LEN2 (2: n, the content size in bytes) | n x (byte / 26, byte % 26) | PADDING (random digits, 0..256)
+BODY[i] = (PLAIN[i] + KEY[i]) mod 255
+PLAIN   = LEN3 (3: M, the payload size in digits) | LCHECK (2) | P (M) | CHECK (4)
+P       = LEN2 (2: n, the content size in bytes) | n x (byte / 255, byte % 255) | PADDING (random digits, 0..256)
 KEY     = xorshift32 stream: state = (salt * 2654435761 + 0x9E3779B9) | 1   (32 bit, salt = the 4 SALT digits as a number)
-          each step  x ^= x << 13;  x ^= x >> 17;  x ^= x << 5;  KEY[i] = (x >> 8) mod 26
-CHECK   = FNV-1a 32 bit (offset 2166136261, prime 16777619) over the 4 SALT digits and the digits of LEN3 | P, mod 26^6
+          each step  x ^= x << 13;  x ^= x >> 17;  x ^= x << 5;  KEY[i] = (x >> 8) mod 255
+LCHECK  = FNV-1a 32 bit (offset 2166136261, prime 16777619) over the 4 SALT digits and the 3 LEN3 digits, mod 255^2
+CHECK   = the same hash over the 4 SALT digits and the digits of LEN3 | LCHECK | P, mod 255^4
 ```
 
-Content is at most 512 bytes. A receiver finds a packet by trying it at an offset: letters only, the sizes fit, the check matches. The request carries 0..96
-digits of random padding, the answer 0..24. `src/LetterPacket.{h,cpp}` is the implementation, `tests/letterpacket.py` an independent one; both
-produce `HAQIZAIVKJRPRNCOIJZKMGKVFOYMRFJQRGKZGKULDMRFEENQXNP` for the content `05 "alice" 06 "secret"`, salt 123456 and padding 3,1,4,1,5,9,2,6,5,3.
+LEN3 and LCHECK are decoded first (the first 9 bytes of a packet), so the size of a packet is known and checked before the rest has arrived. Content is
+at most 512 bytes. A receiver finds a packet by trying it at an offset: no byte of 255, the sizes fit, both checks match. The request carries 0..96
+digits of random padding, the answer 0..24. `src/AuthPacket.{h,cpp}` is the implementation, `tests/authpacket.py` an independent one; both
+produce the bytes `0001e524258bc8229e6ea366df8df4c09f82df41b0ee756fbb49aaefb2824450534a0e34d2e8c4fea2f646ad8c4c4f3465f199` (hex) for the content
+`05 "alice" 06 "secret"`, salt 123456 and padding 3,1,4,1,5,9,2,6,5,3.
 
 ### Behaviour
 

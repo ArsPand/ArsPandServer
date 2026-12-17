@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests ArsPandServer as a black box: a handshake of any shape (binary, without line ends, with blank lines inside, in pieces),
-the login packet (letters A..Z of a different size and content every time), then a yamux ping and a SOCKS5 CONNECT through a mux
+the login packet (bytes 0..254 of a different size and content every time), then a yamux ping and a SOCKS5 CONNECT through a mux
 stream to a local echo server.
 
 usage: serverTest.py <path of ArsPandServer>
@@ -16,7 +16,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import letterpacket as lp
+import authpacket as lp
 
 failures = []
 
@@ -36,7 +36,7 @@ def free_port():
 
 
 def read_answer(sock, timeout=5.0):
-    """reads one letter-packet answer: True accepted, False refused, None nothing (or not an answer) within the timeout"""
+    """reads one auth-packet answer: True accepted, False refused, None nothing (or not an answer) within the timeout"""
     sock.settimeout(timeout)
     data = b""
     while True:
@@ -127,6 +127,9 @@ HANDSHAKES = {
     "binary": bytes([0x16, 0x03, 0x01, 0x00, 0xA5, 0x01, 0x00, 0x00, 0xA1, 0x03, 0x03]) + bytes(range(0, 60)),
     "binary with a NUL and no newline": b"\x00\x01\x02\xfe\xff-not-a-header-",
     "one short line": b"hello world",
+    "capital letters only": b"HELLOWORLDSSH",
+    "very short, with a 0xFF byte": b"\x01\xff",
+    "all byte values but 255": bytes(range(0, 255)),
 }
 
 
@@ -213,7 +216,8 @@ def check_handshakes(binary):
         sock.close()
     check(len({len(a) for a in answers}) > 5, "answer sizes vary: %s" % sorted({len(a) for a in answers}))
     check(len(set(answers)) == len(answers), "no two answers are equal")
-    check(all(a.isalpha() and a.isupper() for a in answers), "answers are letters A..Z only")
+    check(all(255 not in a for a in answers), "no answer contains the byte 255")
+    check(len(set(b for a in answers for b in a)) > 150, "answer bytes spread over the range, not a few letters")
     output = server.stop()
     check("login of" not in output, "unexpected refusals: %s" % output)
 
@@ -250,12 +254,12 @@ def check_refusals(binary):
         check(read_answer(sock) is False and closed_by_peer(sock), "%s: refused and closed" % name)
         sock.close()
 
-    # a letter packet with one letter changed is not a packet at all (nothing to find): dropped after --handshake-timeout
+    # an auth packet with one byte changed is not a packet at all (nothing to find): dropped after --handshake-timeout
     sock = server.connect()
     sock.sendall(HANDSHAKES["plain GET"])
     read_101(sock)
     broken = bytearray(lp.request("alice", "secret"))
-    broken[10] = 65 + (broken[10] - 65 + 1) % 26
+    broken[10] = (broken[10] + 1) % 255
     sock.sendall(bytes(broken))
     start = time.time()
     check(closed_by_peer(sock, 8) and time.time() - start < 6, "a damaged login packet is never accepted")

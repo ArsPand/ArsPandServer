@@ -37,7 +37,7 @@ include(cmake/ArsPandServerDependencies.cmake)
 add_executable(ArsPandServer
     src/main.cpp
     src/Authentication.cpp
-    src/LetterPacket.cpp
+    src/AuthPacket.cpp
     src/Authenticator.cpp
     src/ServerApplication.cpp
     src/ServerCommandLine.cpp
