@@ -35,6 +35,7 @@ const char* endCauseText(EndCause cause)
     switch (cause) {
     case EndCause::NoTunnels: return "no tunnel left";
     case EndCause::Disconnected: return "disconnected";
+    case EndCause::SessionTimeout: return "session timeout";
     case EndCause::Shutdown: return "server stopped";
     }
     return "?";
@@ -303,6 +304,8 @@ void SessionManager::complete(const std::string& key, const std::string& usernam
                 std::lock_guard<std::mutex> sessionLock(session->m_mutex);
                 session->m_verifier = pending->verifier;    // the password may have changed: the accepted one is the current one
             }
+            session->setSessionTimeoutSeconds(decision.sessionTimeoutSeconds);
+            session->setInterimSeconds(decision.interimSeconds);
             for (const Waiter& waiter : waiters)
                 attached.push_back(attachLocked(session, waiter.control));
         } else {
@@ -346,19 +349,21 @@ void SessionManager::release(const std::shared_ptr<DeviceSession>& session, cons
 {
     bool empty = false;
     bool disconnecting = false;
+    EndCause cause = EndCause::Disconnected;
     {
         std::lock_guard<std::mutex> lock(session->m_mutex);
         session->m_controls.erase(std::remove(session->m_controls.begin(), session->m_controls.end(), control), session->m_controls.end());
         session->m_tunnelCount = static_cast<uint32_t>(session->m_controls.size());
         empty = session->m_controls.empty();
         disconnecting = session->m_disconnecting;
+        cause = session->m_disconnectCause;
         if (empty)
             session->m_lingerSince = Clock::now();
     }
     for (SessionListener* listener : m_listeners)
         listener->onSessionTunnelsChanged(session);
     if (empty && disconnecting)
-        finish(session, EndCause::Disconnected);
+        finish(session, cause);
 }
 
 void SessionManager::finish(const std::shared_ptr<DeviceSession>& session, EndCause cause)
@@ -386,6 +391,7 @@ void SessionManager::sweep()
     const auto now = Clock::now();
     const auto linger = std::chrono::seconds(m_options.lingerSeconds);
     std::vector<std::shared_ptr<DeviceSession>> expired;
+    std::vector<std::shared_ptr<DeviceSession>> timedOut;
 
     for (Shard& shard : m_shards) {
         std::lock_guard<std::mutex> lock(shard.mutex);
@@ -393,6 +399,9 @@ void SessionManager::sweep()
             std::lock_guard<std::mutex> sessionLock(entry.second->m_mutex);
             if (entry.second->m_controls.empty() && now - entry.second->m_lingerSince >= linger)
                 expired.push_back(entry.second);
+            else if (const uint32_t limit = entry.second->sessionTimeoutSeconds();
+                     limit > 0 && !entry.second->m_disconnecting && now - entry.second->startedAt >= std::chrono::seconds(limit))
+                timedOut.push_back(entry.second);
         }
         for (auto it = shard.refused.begin(); it != shard.refused.end();)
             it = it->second <= now ? shard.refused.erase(it) : std::next(it);
@@ -401,6 +410,8 @@ void SessionManager::sweep()
     }
     for (const auto& session : expired)
         finish(session, EndCause::NoTunnels);
+    for (const auto& session : timedOut)
+        disconnectLocked(session, EndCause::SessionTimeout);
 }
 
 std::vector<OnlineEntry> SessionManager::online() const
@@ -440,21 +451,33 @@ size_t SessionManager::sessionCount() const
     return count;
 }
 
-void SessionManager::disconnectLocked(const std::shared_ptr<DeviceSession>& session)
+void SessionManager::disconnectLocked(const std::shared_ptr<DeviceSession>& session, EndCause cause)
 {
     std::vector<std::shared_ptr<TunnelControl>> controls;
     {
         std::lock_guard<std::mutex> lock(session->m_mutex);
         session->m_disconnecting = true;
+        session->m_disconnectCause = cause;
         controls = session->m_controls;
     }
     for (const auto& control : controls)
         control->requestClose();
     if (controls.empty())
-        finish(session, EndCause::Disconnected);
+        finish(session, cause);
 }
 
-size_t SessionManager::disconnectSession(uint64_t sessionId)
+std::shared_ptr<DeviceSession> SessionManager::findByAccountingId(const std::string& accountingId) const
+{
+    for (const Shard& shard : m_shards) {
+        std::lock_guard<std::mutex> lock(shard.mutex);
+        for (const auto& entry : shard.sessions)
+            if (entry.second->accountingId == accountingId)
+                return entry.second;
+    }
+    return nullptr;
+}
+
+size_t SessionManager::disconnectSession(uint64_t sessionId, EndCause cause)
 {
     std::shared_ptr<DeviceSession> found;
     for (Shard& shard : m_shards) {
@@ -465,11 +488,20 @@ size_t SessionManager::disconnectSession(uint64_t sessionId)
     }
     if (!found)
         return 0;
-    disconnectLocked(found);
+    disconnectLocked(found, cause);
     return 1;
 }
 
-size_t SessionManager::disconnectUser(const std::string& username)
+size_t SessionManager::disconnectByAccountingId(const std::string& accountingId, EndCause cause)
+{
+    const std::shared_ptr<DeviceSession> found = findByAccountingId(accountingId);
+    if (!found)
+        return 0;
+    disconnectLocked(found, cause);
+    return 1;
+}
+
+size_t SessionManager::disconnectUser(const std::string& username, EndCause cause)
 {
     std::vector<std::shared_ptr<DeviceSession>> found;
     {
@@ -480,7 +512,7 @@ size_t SessionManager::disconnectUser(const std::string& username)
                 found.push_back(entry.second);
     }
     for (const auto& session : found)
-        disconnectLocked(session);
+        disconnectLocked(session, cause);
     return found.size();
 }
 

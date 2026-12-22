@@ -1,7 +1,8 @@
 # ArsPandServer depends on
 #   - BoringSSL  (TLS of the tunnel listener; the stock library is enough, the server needs no patch)
 #   - netRector  (epoll reactor, TCP / UDP / TLS sockets, the mux tunnel)
-# Later: RizWEB and libEZRadius (accounting / RADIUS authentication).
+#   - libEZRadius (RADIUS client: authentication, accounting, CoA / Disconnect; built static, MS-CHAP / EAP / RadSec not needed)
+# Later: RizWEB (the web panel).
 #
 # Each one is taken, in this order, from
 #   1. the option below      -DARSPANDSERVER_<NAME>_DIR=<checkout>
@@ -17,6 +18,8 @@ include("${CMAKE_CURRENT_LIST_DIR}/GitCheckout.cmake")
 set(ARSPANDSERVER_DEPS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.deps" CACHE PATH "Where dependencies fetched from GitHub are stored")
 set(ARSPANDSERVER_NETRECTOR_DIR "" CACHE PATH "netRector checkout (default: ../netRector, else fetched)")
 set(ARSPANDSERVER_NETRECTOR_REF "master" CACHE STRING "netRector branch / tag / commit fetched from GitHub")
+set(ARSPANDSERVER_LIBEZRADIUS_DIR "" CACHE PATH "libEZRadius checkout (default: ../libEZRadius, else fetched)")
+set(ARSPANDSERVER_LIBEZRADIUS_REF "master" CACHE STRING "libEZRadius branch / tag / commit fetched from GitHub")
 set(ARSPANDSERVER_BORINGSSL_DIR "" CACHE PATH "BoringSSL source checkout (default: ../boringssl, else the pinned commit is fetched)")
 # the commit netRectorClient/scripts/fetch-boringssl.sh pins: known to build for Linux x86_64 and arm64
 set(ARSPANDSERVER_BORINGSSL_REF "583980e24fddd61ebf6c82a7ce33caceb4e353ea" CACHE STRING "BoringSSL commit fetched from GitHub")
@@ -70,3 +73,13 @@ get_target_property(_nr_defs netRector INTERFACE_COMPILE_DEFINITIONS)
 if(NOT _nr_defs MATCHES "NETRECTOR_HAS_TLS")
     message(FATAL_ERROR "ArsPandServer: netRector was built WITHOUT TLS (BoringSSL not accepted); see the messages above")
 endif()
+
+# ---------------------------------------------------------------------------- libEZRadius
+# It finds the netRector target that exists already. The password of the RADIUS request (PAP) and the Message-Authenticator
+# need only MD5, which the library has itself: the BoringSSL based features (MS-CHAP, EAP-TLS, RadSec) stay off.
+arspandserver_locate(ARSPANDSERVER_LIBEZRADIUS_SOURCE libEZRadius "${ARSPANDSERVER_LIBEZRADIUS_DIR}"
+    "https://github.com/crazyfull/libEZRadius.git" "${ARSPANDSERVER_LIBEZRADIUS_REF}")
+set(EZRADIUS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(EZRADIUS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(EZRADIUS_ENABLE_CRYPTO OFF CACHE BOOL "" FORCE)
+add_subdirectory("${ARSPANDSERVER_LIBEZRADIUS_SOURCE}" "${CMAKE_BINARY_DIR}/libEZRadius" EXCLUDE_FROM_ALL)

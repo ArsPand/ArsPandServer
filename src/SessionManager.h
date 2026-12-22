@@ -50,7 +50,8 @@ private:
 // Why a session ended (for the log, the panel and, later, Acct-Terminate-Cause).
 enum class EndCause {
     NoTunnels,          // the last tunnel closed and the linger time passed
-    Disconnected,       // an administrator or the RADIUS server disconnected it
+    Disconnected,       // an administrator or the RADIUS server (Disconnect-Request) disconnected it
+    SessionTimeout,     // the Session-Timeout of the authenticator is over
     Shutdown            // the server stopped
 };
 const char* endCauseText(EndCause cause);
@@ -76,6 +77,12 @@ public:
     uint64_t uploadedBytes() const { return m_uploaded.load(std::memory_order_relaxed); }
     uint64_t downloadedBytes() const { return m_downloaded.load(std::memory_order_relaxed); }
 
+    // from the authenticator, 0 = none (set when the session is created or renewed by a new login)
+    uint32_t sessionTimeoutSeconds() const { return m_sessionTimeout.load(std::memory_order_relaxed); }
+    uint32_t interimSeconds() const { return m_interim.load(std::memory_order_relaxed); }
+    void setSessionTimeoutSeconds(uint32_t seconds) { m_sessionTimeout.store(seconds, std::memory_order_relaxed); }
+    void setInterimSeconds(uint32_t seconds) { m_interim.store(seconds, std::memory_order_relaxed); }
+
     uint32_t tunnelCount() const { return m_tunnelCount.load(std::memory_order_relaxed); }
     bool ended() const { return m_ended.load(); }
 
@@ -85,6 +92,9 @@ private:
     std::atomic<uint64_t> m_downloaded { 0 };
     std::atomic<uint32_t> m_tunnelCount { 0 };
     std::atomic<bool> m_ended { false };
+    std::atomic<uint32_t> m_sessionTimeout { 0 };
+    std::atomic<uint32_t> m_interim { 0 };
+    EndCause m_disconnectCause = EndCause::Disconnected;            // under m_mutex: why it is being disconnected
 
     mutable std::mutex m_mutex;                                     // the members below
     std::vector<std::shared_ptr<TunnelControl>> m_controls;
@@ -161,8 +171,11 @@ public:
     size_t sessionCount() const;
 
     // close all tunnels of a session / of every session of a user; the session ends when the last one is closed. Returns how many sessions.
-    size_t disconnectSession(uint64_t sessionId);
-    size_t disconnectUser(const std::string& username);
+    size_t disconnectSession(uint64_t sessionId, EndCause cause = EndCause::Disconnected);
+    size_t disconnectByAccountingId(const std::string& accountingId, EndCause cause = EndCause::Disconnected);
+    size_t disconnectUser(const std::string& username, EndCause cause = EndCause::Disconnected);
+    // the session with this Acct-Session-Id (nullptr if none)
+    std::shared_ptr<DeviceSession> findByAccountingId(const std::string& accountingId) const;
 
     // the server stops: ends every session
     void shutdown();
@@ -197,7 +210,7 @@ private:
     void complete(const std::string& key, const std::string& username, const std::shared_ptr<Pending>& pending,
                   const Authenticator::Request& request, const Authenticator::Decision& decision);
     void finish(const std::shared_ptr<DeviceSession>& session, EndCause cause);
-    void disconnectLocked(const std::shared_ptr<DeviceSession>& session);
+    void disconnectLocked(const std::shared_ptr<DeviceSession>& session, EndCause cause);
 
     Authenticator& m_authenticator;
     Options m_options;

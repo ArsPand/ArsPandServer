@@ -1,7 +1,7 @@
 name: Build
 
 # ArsPandServer as a fully STATIC Linux executable for x86_64 and arm64.
-# Each job builds ArsPandServer together with netRector and BoringSSL (cmake/ArsPandServerDependencies.cmake
+# Each job builds ArsPandServer together with netRector, libEZRadius and BoringSSL (cmake/ArsPandServerDependencies.cmake
 # fetches them) and publishes
 #   ArsPandServer-linux-<arch>.tar.gz
 #     bin/ArsPandServer
@@ -13,6 +13,10 @@ on:
         description: "Also attach the archives to a GitHub release"
         type: boolean
         default: false
+      libezradius_ref:
+        description: "libEZRadius branch / tag / commit to build with"
+        type: string
+        default: "master"
       release_tag:
         description: "Release tag (only used when publishing)"
         type: string
@@ -50,10 +54,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .deps
-          key: deps-${{ hashFiles('cmake/ArsPandServerDependencies.cmake') }}
+          key: deps-${{ hashFiles('cmake/ArsPandServerDependencies.cmake') }}-${{ inputs.libezradius_ref || 'master' }}
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DARSPANDSERVER_BUILD_TESTS=ON ${{ matrix.configure }}
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DARSPANDSERVER_BUILD_TESTS=ON -DARSPANDSERVER_LIBEZRADIUS_REF=${{ inputs.libezradius_ref || 'master' }} ${{ matrix.configure }}
 
       - name: Build
         run: cmake --build build --parallel 4

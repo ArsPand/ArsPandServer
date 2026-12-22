@@ -40,6 +40,7 @@ add_executable(ArsPandServer
     src/AuthPacket.cpp
     src/Authenticator.cpp
     src/SessionManager.cpp
+    src/RadiusService.cpp
     src/ServerApplication.cpp
     src/ServerCommandLine.cpp
     src/ServerStats.cpp
@@ -57,7 +58,7 @@ add_executable(ArsPandServer
     src/blockControlSignals.cpp
 )
 target_include_directories(ArsPandServer PRIVATE src)
-target_link_libraries(ArsPandServer PRIVATE netRector)
+target_link_libraries(ArsPandServer PRIVATE EZRadius netRector)
 target_compile_options(ArsPandServer PRIVATE -Wall -Wextra)
 if(ARSPANDSERVER_STATIC)
     target_link_options(ArsPandServer PRIVATE -static -static-libgcc -static-libstdc++)
@@ -71,6 +72,10 @@ if(ARSPANDSERVER_BUILD_TESTS)
     target_include_directories(sessionManagerTest PRIVATE src)
     target_link_libraries(sessionManagerTest PRIVATE netRector)
     add_test(NAME sessionManager COMMAND sessionManagerTest)
+    add_executable(radiusTest tests/radiusTest.cpp src/RadiusService.cpp src/SessionManager.cpp src/Authentication.cpp src/AuthPacket.cpp)
+    target_include_directories(radiusTest PRIVATE src)
+    target_link_libraries(radiusTest PRIVATE EZRadius netRector)
+    add_test(NAME radius COMMAND radiusTest)
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_FOUND AND NOT CMAKE_CROSSCOMPILING)
         add_test(NAME server COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/serverTest.py" "$<TARGET_FILE:ArsPandServer>")

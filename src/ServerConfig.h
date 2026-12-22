@@ -2,6 +2,7 @@
 #define SERVERCONFIG_H
 
 #include "DefaultServerConfig.h"
+#include "RadiusOptions.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -20,6 +21,8 @@ struct ServerConfig {
 
     // --user NAME:PASS (repeatable): the accounts that may open a tunnel. None = every user name and password is accepted.
     std::vector<std::pair<std::string, std::string>> users;
+
+    RadiusOptions radius;                       // radius.host empty = no RADIUS
 
     bool useTls = DefaultServerConfig::UseTls;
     std::string tlsCertFile = DefaultServerConfig::TlsCertFile;
