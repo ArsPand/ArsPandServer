@@ -8,11 +8,11 @@
 
 using namespace netrector;
 
-ServerTunnel::ServerTunnel(const ServerConfig& config, const WebSocketServerHandshake& handshake, Authenticator& authenticator, ServerStats& stats)
+ServerTunnel::ServerTunnel(const ServerConfig& config, const WebSocketServerHandshake& handshake, SessionManager& sessions, ServerStats& stats)
     : MultiplexedTunnel(false)
     , m_config(config)
     , m_handshake(handshake)
-    , m_authenticator(authenticator)
+    , m_sessions(sessions)
     , m_stats(stats)
 {
     setOnNewStream(&ServerTunnel::handleNewStream, this);
@@ -26,6 +26,9 @@ void ServerTunnel::handleOnAccepted()
     // MultiplexedTunnel::handleOnAccepted() is called from establish().
     m_state = State::AwaitingRequest;
     setIdleTimeout(m_config.handshakeTimeoutSeconds);
+
+    // the reactor of this connection is known now
+    m_control = std::make_shared<TunnelControl>(getReactor(), [this]() { close(true); });
 }
 
 void ServerTunnel::handleOnData(const uint8_t* data, size_t length)
@@ -42,6 +45,12 @@ void ServerTunnel::handleOnData(const uint8_t* data, size_t length)
     case State::AwaitingAuth:
         m_authBuffer.append(reinterpret_cast<const char*>(data), length);
         processAuthentication();
+        break;
+
+    case State::Deciding:
+        m_decidingBuffer.append(reinterpret_cast<const char*>(data), length);
+        if (m_decidingBuffer.size() > 65536)
+            close(true);        // the client sent a lot before the answer: it does not follow the protocol
         break;
 
     case State::Rejected:
@@ -103,7 +112,8 @@ void ServerTunnel::processAuthentication()
 
     std::string username;
     std::string password;
-    if (!Authentication::decodeRequest(content, username, password)) {
+    std::string deviceId;
+    if (!Authentication::decodeRequest(content, username, password, deviceId)) {
         refuseAuthentication("not a login");
         return;
     }
@@ -116,24 +126,45 @@ void ServerTunnel::processAuthentication()
     request.username = username;
     request.password = std::move(password);
     request.peer = peerAddress + ":" + std::to_string(peerPort);
-    if (!m_authenticator.authenticate(request)) {
-        NR_LOG(LOG_INFO, "[server] login of '%s' refused (from %s)", username.c_str(), request.peer.c_str());
+    request.deviceId = deviceId;
+    request.deviceText = Authentication::deviceIdText(deviceId);
+
+    std::string pending = m_authBuffer.substr(start + consumed);
+    std::string().swap(m_authBuffer);
+
+    // The session manager decides (it may ask the authenticator, which may take a while); bytes that arrive meanwhile are kept.
+    // The answer is always delivered on this tunnel's reactor, and only if the tunnel still exists.
+    m_state = State::Deciding;
+    m_decidingBuffer = std::move(pending);
+    const std::shared_ptr<TunnelControl> control = m_control;
+    m_sessions.login(request, control, [this, control](const LoginResult& result) {
+        control->post([this, result]() { loginDecided(result); });
+    });
+}
+
+void ServerTunnel::loginDecided(const LoginResult& result)
+{
+    if (m_state != State::Deciding)
+        return;
+
+    if (!result.accepted) {
+        NR_LOG(LOG_INFO, "[server] login refused (%s)", result.reason.c_str());
         refuseAuthentication(nullptr);
         return;
     }
 
     const std::string answer = Authentication::makeResponse(Authentication::StatusAccepted);
     if (!send(answer.data(), answer.size())) {
-        close(true);
+        close(true);        // onClose() releases the session
         return;
     }
 
-    std::string pending = m_authBuffer.substr(start + consumed);
-    std::string().swap(m_authBuffer);
-    establish(username, std::move(pending));
+    std::string pending = std::move(m_decidingBuffer);
+    std::string().swap(m_decidingBuffer);
+    establish(result.session, std::move(pending));
 }
 
-void ServerTunnel::establish(const std::string& username, std::string pending)
+void ServerTunnel::establish(const std::shared_ptr<DeviceSession>& session, std::string pending)
 {
     m_state = State::Established;
     setIdleTimeout(0);
@@ -141,7 +172,8 @@ void ServerTunnel::establish(const std::string& username, std::string pending)
     std::string peerAddress;
     uint16_t peerPort = 0;
     getPeerAddress(peerAddress, peerPort);
-    m_tunnelStats = m_stats.addTunnel(peerAddress + ":" + std::to_string(peerPort), username);
+    m_tunnelStats = m_stats.addTunnel(peerAddress + ":" + std::to_string(peerPort), session->username);
+    m_tunnelStats->session = session;
 
     MultiplexedTunnel::handleOnAccepted();      // starts keep-alive, calls onAccepted()
 
@@ -158,6 +190,7 @@ void ServerTunnel::refuseAuthentication(const char* reason)
     m_stats.authRefused();
     m_state = State::Rejected;
     std::string().swap(m_authBuffer);
+    std::string().swap(m_decidingBuffer);
 
     const std::string answer = Authentication::makeResponse(Authentication::StatusRefused);
     send(answer.data(), answer.size());
@@ -195,6 +228,13 @@ void ServerTunnel::onClose()
     if (m_tunnelStats) {
         m_stats.removeTunnel(m_tunnelStats);
         m_tunnelStats.reset();
+    }
+
+    // After this nothing posted to the tunnel runs. The session loses a tunnel (it ends after the linger time with the last one).
+    if (m_control) {
+        const std::shared_ptr<DeviceSession> session = m_control->detach();
+        if (session)
+            m_sessions.release(session, m_control);
     }
 }
 

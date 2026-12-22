@@ -110,9 +110,11 @@ def scan(data):
     return ("pending",) if pending else ("none",)
 
 
-def request(user, password):
+def request(user, password, device_id=b""):
+    """device_id: 8 bytes, or empty for a login without a Device-ID (legacy)"""
+    assert len(device_id) in (0, 8)
     user, password = user.encode(), password.encode()
-    return encode_random(bytes([len(user)]) + user + bytes([len(password)]) + password, 0, 96)
+    return encode_random(bytes([len(user)]) + user + bytes([len(password)]) + password + device_id, 0, 96)
 
 
 def response(accepted):

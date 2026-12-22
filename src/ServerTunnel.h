@@ -2,6 +2,7 @@
 #define SERVERTUNNEL_H
 
 #include "Authenticator.h"
+#include "SessionManager.h"
 #include "ServerConfig.h"
 #include "ServerStats.h"
 #include "WebSocketServerHandshake.h"
@@ -19,7 +20,7 @@
 //   3. mux             only now frames are interpreted; every new stream becomes a TargetConnection
 class ServerTunnel : public netrector::MultiplexedTunnel {
 public:
-    ServerTunnel(const ServerConfig& config, const WebSocketServerHandshake& handshake, Authenticator& authenticator, ServerStats& stats);
+    ServerTunnel(const ServerConfig& config, const WebSocketServerHandshake& handshake, SessionManager& sessions, ServerStats& stats);
 
     // Called after the handshake succeeded (and after TLS, if it is enabled).
     void onAccepted() override;
@@ -32,7 +33,8 @@ protected:
 private:
     enum class State {
         AwaitingRequest,    // TCP accepted, handshake request not complete yet
-        AwaitingAuth,       // handshake answered, the authentication request is not complete / not decided yet
+        AwaitingAuth,       // handshake answered, the login packet is not complete yet
+        Deciding,           // the login is with the session manager / the authenticator; bytes that arrive are kept
         Established,        // authenticated, mux frames are processed
         Rejected            // handshake or authentication refused, waiting for the connection to close
     };
@@ -41,18 +43,21 @@ private:
 
     void processHandshake(const uint8_t* data, size_t length);
     void processAuthentication();
-    void establish(const std::string& username, std::string pending);
+    void establish(const std::shared_ptr<DeviceSession>& session, std::string pending);
+    void loginDecided(const LoginResult& result);
     void rejectHandshake();
     void refuseAuthentication(const char* reason);
 
     const ServerConfig& m_config;
     const WebSocketServerHandshake& m_handshake;
-    Authenticator& m_authenticator;
+    SessionManager& m_sessions;
+    std::shared_ptr<TunnelControl> m_control;       // lets other threads reach this tunnel (late answers, disconnect)
     ServerStats& m_stats;
     std::shared_ptr<TunnelStats> m_tunnelStats;     // set while the tunnel is established
     State m_state = State::AwaitingRequest;
     std::string m_handshakeBuffer;
     std::string m_authBuffer;
+    std::string m_decidingBuffer;                   // mux bytes that arrive while the login is being decided
 };
 
 #endif // SERVERTUNNEL_H

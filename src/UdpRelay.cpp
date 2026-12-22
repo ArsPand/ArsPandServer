@@ -168,6 +168,7 @@ void UdpRelay::handleFrame(const uint8_t* address, size_t addressLength, const u
     }
 
     m_stats.udpUp(payloadLength);
+    m_tunnelStats->addUploaded(payloadLength);
 }
 
 UDPSocket* UdpRelay::socketFor(int family)
@@ -243,10 +244,12 @@ void UdpRelay::onDatagram(void* argument, const uint8_t* data, size_t length, co
     std::memcpy(out + 3 + addressLength, data, length);
 
     // one frame in one call: the mux keeps the order, and TCP_NODELAY of the tunnel sends it at once
-    if (self->m_tunnel->sendToStream(self->m_streamId, out, frame.size()))
+    if (self->m_tunnel->sendToStream(self->m_streamId, out, frame.size())) {
         self->m_stats.udpDown(length);
-    else
+        self->m_tunnelStats->addDownloaded(length);
+    } else {
         self->m_stats.udpDropped();
+    }
 }
 
 void UdpRelay::onSocketClose(void* argument)

@@ -28,6 +28,9 @@ struct ServerConfig {
 
     uint32_t keepAliveSeconds = DefaultServerConfig::KeepAliveSeconds;
     uint32_t handshakeTimeoutSeconds = DefaultServerConfig::HandshakeTimeoutSeconds;
+    uint32_t sessionLingerSeconds = DefaultServerConfig::SessionLingerSeconds;
+    uint32_t rejectCacheSeconds = DefaultServerConfig::RejectCacheSeconds;
+    uint32_t maxAuthPerUserPerMinute = DefaultServerConfig::MaxAuthPerUserPerMinute;
     size_t maxStreamsPerTunnel = DefaultServerConfig::MaxStreamsPerTunnel;
     bool udpEnabled = DefaultServerConfig::UdpEnabled;
     uint32_t udpIdleSeconds = DefaultServerConfig::UdpIdleSeconds;
