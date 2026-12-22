@@ -2,6 +2,7 @@
 #define SERVERAPPLICATION_H
 
 #include "Authenticator.h"
+#include "RadiusService.h"
 #include "ServerConfig.h"
 #include "ServerStats.h"
 #include "SessionManager.h"
@@ -36,6 +37,7 @@ private:
     ServerConfig m_config;
     WebSocketServerHandshake m_handshake;
     std::unique_ptr<Authenticator> m_authenticator;      // outlives every tunnel (declared before them)
+    RadiusService* m_radius = nullptr;                   // set when m_authenticator is a RadiusService
     std::unique_ptr<SessionManager> m_sessions;          // the sessions of the devices and the gate in front of the authenticator
     ServerStats m_stats;
     netrector::TLSContext* m_tlsContext = nullptr;      // nullptr = plain TCP

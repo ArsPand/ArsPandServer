@@ -3,6 +3,7 @@
 
 #include <functional>
 #include <string>
+#include <cstdint>
 #include <utility>
 #include <vector>
 
@@ -25,6 +26,10 @@ public:
     struct Decision {
         bool accepted = false;
         std::string reason;         // for the log, when refused ("wrong password", "RADIUS server did not answer", ...)
+
+        // what the authenticator wants for the session it starts (0 = nothing): RADIUS Session-Timeout / Acct-Interim-Interval
+        uint32_t sessionTimeoutSeconds = 0;
+        uint32_t interimSeconds = 0;
     };
 
     virtual ~Authenticator() = default;

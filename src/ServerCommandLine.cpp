@@ -4,7 +4,9 @@
 #include "splitHostPort.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 
 CommandLineOutcome ServerCommandLine::parse(int argc, char** argv, ServerConfig& config)
@@ -22,6 +24,10 @@ CommandLineOutcome ServerCommandLine::parse(int argc, char** argv, ServerConfig&
             continue;
         }
 
+        if (option == "--radius-fail-open") {
+            config.radius.failOpen = true;
+            continue;
+        }
         if (option == "--no-udp") {
             config.udpEnabled = false;
             continue;
@@ -71,6 +77,55 @@ CommandLineOutcome ServerCommandLine::parse(int argc, char** argv, ServerConfig&
                 return CommandLineOutcome::Invalid;
             }
             config.users.emplace_back(pair.substr(0, colon), pair.substr(colon + 1));
+        } else if (option == "--radius-server") {
+            std::string host;
+            uint16_t port = config.radius.authPort;
+            const std::string text = value;
+            if (text.find(':') == std::string::npos) {
+                host = text;                        // HOST: the default port
+            } else if (!splitHostPort(text, host, port) || port == 0) {
+                host.clear();
+            }
+            if (host.empty()) {
+                std::fprintf(stderr, "invalid --radius-server value (HOST or HOST:PORT): %s\n", value);
+                return CommandLineOutcome::Invalid;
+            }
+            config.radius.host = host;
+            config.radius.authPort = port;
+        } else if (option == "--radius-secret") {
+            config.radius.secret = value;
+        } else if (option == "--radius-secret-file") {
+            std::ifstream file(value);
+            std::string line;
+            if (!file || !std::getline(file, line) || line.empty()) {
+                std::fprintf(stderr, "cannot read the RADIUS secret from %s\n", value);
+                return CommandLineOutcome::Invalid;
+            }
+            while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
+                line.pop_back();
+            config.radius.secret = line;
+        } else if (option == "--nas-identifier") {
+            config.radius.nasIdentifier = value;
+        } else if (option == "--nas-ip") {
+            config.radius.nasIp = value;
+        } else if (option == "--radius-acct-port" || option == "--radius-coa-port" || option == "--radius-timeout" || option == "--radius-retries"
+                   || option == "--radius-connections" || option == "--acct-interim") {
+            if (!parseUnsigned(value, number) || (option != "--radius-timeout" && option != "--acct-interim" && number > 65535)) {
+                std::fprintf(stderr, "invalid value for %s: %s\n", option.c_str(), value);
+                return CommandLineOutcome::Invalid;
+            }
+            if (option == "--radius-acct-port")
+                config.radius.acctPort = static_cast<uint16_t>(number);
+            else if (option == "--radius-coa-port")
+                config.radius.coaPort = static_cast<uint16_t>(number);
+            else if (option == "--radius-timeout")
+                config.radius.timeoutMs = static_cast<uint32_t>(number);
+            else if (option == "--radius-retries")
+                config.radius.retries = static_cast<uint32_t>(number);
+            else if (option == "--radius-connections")
+                config.radius.connections = static_cast<uint32_t>(number);
+            else
+                config.radius.defaultInterimSeconds = static_cast<uint32_t>(number);
         } else if (option == "--ws-key") {
             config.webSocketKey = value;
         } else if (option == "--ws-accept") {
@@ -114,6 +169,21 @@ CommandLineOutcome ServerCommandLine::parse(int argc, char** argv, ServerConfig&
         }
     }
 
+    if (config.radius.secret.empty()) {
+        if (const char* fromEnvironment = std::getenv("ARSPAND_RADIUS_SECRET"))
+            config.radius.secret = fromEnvironment;
+    }
+    if (!config.radius.host.empty()) {
+        if (config.radius.secret.empty()) {
+            std::fprintf(stderr, "--radius-server needs the shared secret: --radius-secret, --radius-secret-file or ARSPAND_RADIUS_SECRET\n");
+            return CommandLineOutcome::Invalid;
+        }
+        if (!config.users.empty()) {
+            std::fprintf(stderr, "--user and --radius-server cannot be used together: with RADIUS the RADIUS server decides\n");
+            return CommandLineOutcome::Invalid;
+        }
+    }
+
     return CommandLineOutcome::Run;
 }
 
@@ -131,6 +201,18 @@ void ServerCommandLine::printUsage(const char* program)
         "  --tls-cert FILE           certificate chain (PEM); with --tls-key. If both are omitted a\n"
         "  --tls-key FILE            self-signed certificate is generated at start-up\n"
         "  --tls-name NAME           common name of the generated certificate (default %s)\n"
+        "  --radius-server HOST[:PORT]   authenticate and account through this RADIUS server (auth port %u). The\n"
+        "                            server asks once per device session, not once per tunnel. Without it the\n"
+        "                            local accounts (--user) are used\n"
+        "  --radius-secret S         shared secret (visible in the process list: prefer --radius-secret-file FILE,\n"
+        "                            or the environment variable ARSPAND_RADIUS_SECRET)\n"
+        "  --radius-acct-port N      accounting port (default 1813)\n"
+        "  --radius-coa-port N       UDP port for Disconnect / CoA requests from the RADIUS server, 0 = off (default 3799)\n"
+        "  --nas-identifier NAME     NAS-Identifier (default ArsPandServer);  --nas-ip IP  NAS-IP-Address\n"
+        "  --radius-timeout MS       wait per attempt (default 2000);  --radius-retries N  attempts per request (default 2)\n"
+        "  --radius-connections N    UDP sockets to the RADIUS server (default 1)\n"
+        "  --acct-interim SEC        Interim-Update period when the Access-Accept has no Acct-Interim-Interval (default 300, 0 = none)\n"
+        "  --radius-fail-open        accept logins while the RADIUS server does not answer (default: refuse them)\n"
         "  --user NAME:PASS          an account that may open a tunnel (repeatable); without it ANY user name and\n"
         "                            password is accepted (until RADIUS authentication is added)\n"
         "  --ws-key KEY              only accept handshakes with this Sec-WebSocket-Key (default: any handshake)\n"
@@ -155,6 +237,7 @@ void ServerCommandLine::printUsage(const char* program)
         program,
         DefaultServerConfig::ListenAddress, DefaultServerConfig::ListenPort,
         DefaultServerConfig::TlsCommonName,
+        1812u,
         DefaultServerConfig::KeepAliveSeconds, DefaultServerConfig::HandshakeTimeoutSeconds,
         DefaultServerConfig::SessionLingerSeconds, DefaultServerConfig::RejectCacheSeconds, DefaultServerConfig::MaxAuthPerUserPerMinute,
         DefaultServerConfig::MaxStreamsPerTunnel,

@@ -24,13 +24,24 @@ using namespace netrector;
 ServerApplication::ServerApplication(const ServerConfig& config)
     : m_config(config)
     , m_handshake(m_config)
-    , m_authenticator(std::make_unique<LocalAuthenticator>(m_config.users))
 {
+    if (!m_config.radius.host.empty()) {
+        auto radius = std::make_unique<RadiusService>(m_config.radius);
+        m_radius = radius.get();
+        m_authenticator = std::move(radius);
+    } else {
+        m_authenticator = std::make_unique<LocalAuthenticator>(m_config.users);
+    }
+
     SessionManager::Options options;
     options.lingerSeconds = m_config.sessionLingerSeconds;
     options.rejectCacheSeconds = m_config.rejectCacheSeconds;
     options.maxAuthPerUserPerMinute = m_config.maxAuthPerUserPerMinute;
     m_sessions = std::make_unique<SessionManager>(*m_authenticator, options);
+    if (m_radius) {
+        m_radius->setSessions(m_sessions.get());
+        m_sessions->addListener(m_radius);      // accounting: Start / Interim / Stop of every session
+    }
 }
 
 TCPSocket* ServerApplication::createTunnel(void* context)
@@ -87,6 +98,14 @@ int ServerApplication::run()
         m_tlsContext = tlsContext.get();
     }
 
+    if (m_radius) {
+        std::string error;
+        if (!m_radius->start(error)) {
+            NR_LOG(LOG_ERROR, "[server] RADIUS: %s", error.c_str());
+            return 1;
+        }
+    }
+
     Server server(maxConnections, threads);
     server.setUseGarbageCollector(false);
 
@@ -101,7 +120,7 @@ int ServerApplication::run()
     }
 
     NR_LOG(LOG_INFO, "[server] authentication: %s", m_authenticator->description().c_str());
-    if (m_config.users.empty())
+    if (!m_radius && m_config.users.empty())
         NR_LOG(LOG_WARN, "[server] no --user given: anybody who can reach this port may open a tunnel");
     NR_LOG(LOG_INFO, "[server] listening on %s:%u (%d threads, max %d fds)",
            m_config.listenAddress.c_str(), m_config.listenPort, threads, maxConnections);
@@ -110,6 +129,8 @@ int ServerApplication::run()
 
     // the tunnels close with the server; the sessions end (and, later, report their last accounting) before the reactors are gone
     m_sessions->shutdown();
+    if (m_radius)
+        m_radius->stop(3000);       // gives the Stop of every session time to be acknowledged
     server.stop();
     return 0;
 }
@@ -190,6 +211,14 @@ void ServerApplication::handleCommand(const std::string& command)
 void ServerApplication::printStats()
 {
     std::printf("%s", m_stats.report().c_str());
+    if (m_radius) {
+        const RadiusService::Stats s = m_radius->stats();
+        std::printf("radius: access-requests %llu (accepted %llu, rejected %llu, no answer %llu); accounting sent %llu, failed %llu, queued %llu, dropped %llu; "
+                    "disconnect-requests %llu (coa %llu)\n",
+                    (unsigned long long)s.accessRequests, (unsigned long long)s.accepted, (unsigned long long)s.rejected, (unsigned long long)s.failed,
+                    (unsigned long long)s.accountingSent, (unsigned long long)s.accountingFailed, (unsigned long long)s.accountingQueued,
+                    (unsigned long long)s.accountingDropped, (unsigned long long)s.disconnects, (unsigned long long)s.coaRequests);
+    }
     std::fflush(stdout);
 }
 
