@@ -51,9 +51,29 @@ hides nothing from somebody who knows the format. The password is protected on t
 The content inside a packet:
 
 ```
-client -> server   ULEN | UNAME | PLEN | PASSWD              ULEN 1..255, PLEN 0..255, raw bytes (UTF-8)
+client -> server   ULEN | UNAME | PLEN | PASSWD | DEVICE_ID   ULEN 1..255, PLEN 0..255, raw bytes (UTF-8); DEVICE_ID = 8 bytes
 server -> client   STATUS                                     0 = accepted; any other value = refused
 ```
+
+**Device-ID.** ArsPandCore generates 8 random bytes (never all zero) every time a core is created and sends the *same* value in the login of
+**every tunnel** of that core, including reconnects of a tunnel. The server tells the tunnels of one device from those of another with it: all
+tunnels with the same user name and Device-ID are one **session** (see below). It is not a hardware id and not a secret; a new run of the app is a
+new device. A login without the 8 bytes (the first versions of the client) is accepted: all of those logins of a user form one "legacy" session.
+The content must be exactly `1 + ULEN + 1 + PLEN` bytes (legacy) or that plus 8; any other length is not a login.
+
+### Sessions
+
+* One **session** per (user name, Device-ID). Its tunnels share the counters (uploaded = from the user to the Internet, downloaded = from the
+  Internet to the user, UDP included, payload bytes only).
+* The authenticator (local now, RADIUS later) is asked **once when a session starts**, never once per tunnel. Tunnels of the same device that log in
+  while the answer is awaited wait for the same answer (a core opens several tunnels at once); tunnels that log in later with the same password are
+  accepted from the session without a question. A different password is asked again.
+* A refused user name + password is remembered for `--reject-cache` seconds (default 30) and is not asked again; one user name causes at most
+  `--max-auth-per-minute` questions (default 30). Wrong passwords cannot flood the authenticator.
+* When the last tunnel of a session closes, the session stays for `--session-linger` seconds (default 60): a reconnect (screen off/on, network change)
+  continues it. After that it ends (the later RADIUS accounting sends its Stop then).
+* The password is kept only as an HMAC-SHA256 with a per-process random key (compared in constant time), never as text.
+* Stdin command `sessions` prints the online sessions (user, Device-ID, tunnels, bytes, duration); the web panel will show them live.
 
 ### Auth packet format
 

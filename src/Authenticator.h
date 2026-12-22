@@ -1,37 +1,46 @@
 #ifndef AUTHENTICATOR_H
 #define AUTHENTICATOR_H
 
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
 
-// Decides whether a user name and password may open a tunnel. ServerTunnel asks it once per tunnel connection, on the reactor
-// thread of that connection, after the handshake and before the first mux frame.
+// Decides whether a user name and password may open a device session (SessionManager.h). The SessionManager asks it ONCE for a new
+// session of a device, not once per tunnel: the tunnels of the same device that arrive meanwhile wait for the same answer, and later
+// tunnels of that session are accepted without asking again.
 //
-// This version answers at once (authenticate() returns the decision). The RADIUS authenticator (libEZRadius) will need an answer
-// that arrives later: the interface then gets a completion callback, and ServerTunnel already has the waiting state for it.
+// The answer may come at once or later (the RADIUS authenticator waits for the RADIUS server), from any thread: |done| must be
+// called exactly once.
 class Authenticator {
 public:
     struct Request {
         std::string username;
         std::string password;
-        std::string peer;           // "ip:port" of the client / CDN
+        std::string peer;           // "ip:port" of the client / CDN (of the tunnel that asked)
+        std::string deviceId;       // the 8 bytes of the Device-ID, empty for a client of the first versions
+        std::string deviceText;     // Authentication::deviceIdText(deviceId)
+    };
+
+    struct Decision {
+        bool accepted = false;
+        std::string reason;         // for the log, when refused ("wrong password", "RADIUS server did not answer", ...)
     };
 
     virtual ~Authenticator() = default;
-    virtual bool authenticate(const Request& request) = 0;
+    virtual void authenticate(const Request& request, std::function<void(const Decision&)> done) = 0;
 
     // one line for the log at start-up ("any user name and password", "3 local users", ...)
     virtual std::string description() const = 0;
 };
 
 // The authenticator of this version: with no --user given every user name and password is accepted; with --user NAME:PASS
-// (repeatable) only those pairs are.
+// (repeatable) only those pairs are. It answers at once.
 class LocalAuthenticator : public Authenticator {
 public:
     explicit LocalAuthenticator(std::vector<std::pair<std::string, std::string>> users);
 
-    bool authenticate(const Request& request) override;
+    void authenticate(const Request& request, std::function<void(const Decision&)> done) override;
     std::string description() const override;
 
 private:

@@ -19,18 +19,23 @@ LocalAuthenticator::LocalAuthenticator(std::vector<std::pair<std::string, std::s
 {
 }
 
-bool LocalAuthenticator::authenticate(const Request& request)
+void LocalAuthenticator::authenticate(const Request& request, std::function<void(const Decision&)> done)
 {
-    if (m_users.empty())
-        return true;
-
-    bool accepted = false;
-    for (const auto& user : m_users) {
-        const bool nameMatches = sameText(user.first, request.username);
-        const bool passwordMatches = sameText(user.second, request.password);
-        accepted |= nameMatches && passwordMatches;
+    Decision decision;
+    if (m_users.empty()) {
+        decision.accepted = true;
+    } else {
+        bool accepted = false;
+        for (const auto& user : m_users) {
+            const bool nameMatches = sameText(user.first, request.username);
+            const bool passwordMatches = sameText(user.second, request.password);
+            accepted |= nameMatches && passwordMatches;
+        }
+        decision.accepted = accepted;
+        if (!accepted)
+            decision.reason = "wrong user name or password";
     }
-    return accepted;
+    done(decision);
 }
 
 std::string LocalAuthenticator::description() const

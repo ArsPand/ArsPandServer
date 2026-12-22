@@ -31,6 +31,9 @@ constexpr const char* TlsCommonName = "mojz.ir";
 constexpr uint32_t KeepAliveSeconds = 30;
 // Time a new connection has to complete the handshake and the authentication before it is dropped.
 constexpr uint32_t HandshakeTimeoutSeconds = 10;
+constexpr uint32_t SessionLingerSeconds = 60;           // a session without tunnels is kept this long, so that a reconnect continues it
+constexpr uint32_t RejectCacheSeconds = 30;             // a refused (user, password) is not asked again for this long
+constexpr uint32_t MaxAuthPerUserPerMinute = 30;        // questions to the authenticator per user name
 // Maximum number of concurrent streams (SOCKS5 connections) per tunnel.
 constexpr size_t MaxStreamsPerTunnel = 32768;
 // Destination policy for TCP and UDP: refuse loopback / private / link-local / multicast addresses

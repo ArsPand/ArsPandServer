@@ -16,6 +16,7 @@
 #include <string>
 #include <sys/signalfd.h>
 #include <thread>
+#include <vector>
 #include <unistd.h>
 
 using namespace netrector;
@@ -25,12 +26,17 @@ ServerApplication::ServerApplication(const ServerConfig& config)
     , m_handshake(m_config)
     , m_authenticator(std::make_unique<LocalAuthenticator>(m_config.users))
 {
+    SessionManager::Options options;
+    options.lingerSeconds = m_config.sessionLingerSeconds;
+    options.rejectCacheSeconds = m_config.rejectCacheSeconds;
+    options.maxAuthPerUserPerMinute = m_config.maxAuthPerUserPerMinute;
+    m_sessions = std::make_unique<SessionManager>(*m_authenticator, options);
 }
 
 TCPSocket* ServerApplication::createTunnel(void* context)
 {
     ServerApplication* application = static_cast<ServerApplication*>(context);
-    ServerTunnel* tunnel = new ServerTunnel(application->m_config, application->m_handshake, *application->m_authenticator, application->m_stats);
+    ServerTunnel* tunnel = new ServerTunnel(application->m_config, application->m_handshake, *application->m_sessions, application->m_stats);
     if (application->m_tlsContext)
         tunnel->enableTLS(application->m_tlsContext);   // onAccepted() is called after the TLS handshake
     return tunnel;
@@ -102,6 +108,8 @@ int ServerApplication::run()
 
     waitForShutdown(signals);
 
+    // the tunnels close with the server; the sessions end (and, later, report their last accounting) before the reactors are gone
+    m_sessions->shutdown();
     server.stop();
     return 0;
 }
@@ -119,7 +127,7 @@ void ServerApplication::waitForShutdown(const sigset_t& signals)
         return;
     }
 
-    std::printf("commands: stats, help   (SIGUSR1 also prints the statistics)\n");
+    std::printf("commands: stats, sessions, help   (SIGUSR1 also prints the statistics)\n");
     std::fflush(stdout);
 
     std::string input;
@@ -127,7 +135,9 @@ void ServerApplication::waitForShutdown(const sigset_t& signals)
 
     for (;;) {
         pollfd descriptors[2] = { { signalFd, POLLIN, 0 }, { STDIN_FILENO, POLLIN, 0 } };
-        if (poll(descriptors, stdinOpen ? 2 : 1, -1) < 0)
+        const int ready = poll(descriptors, stdinOpen ? 2 : 1, 1000);
+        m_sessions->sweep();        // once a second: sessions whose linger time is over end here
+        if (ready <= 0)
             continue;
 
         if (descriptors[0].revents & POLLIN) {
@@ -168,8 +178,10 @@ void ServerApplication::handleCommand(const std::string& command)
 {
     if (command == "stats")
         printStats();
+    else if (command == "sessions")
+        printSessions();
     else if (command == "help")
-        std::printf("commands: stats, help\n");
+        std::printf("commands: stats, sessions, help\n");
     else if (!command.empty())
         std::printf("unknown command '%s' (try: stats)\n", command.c_str());
     std::fflush(stdout);
@@ -178,5 +190,18 @@ void ServerApplication::handleCommand(const std::string& command)
 void ServerApplication::printStats()
 {
     std::printf("%s", m_stats.report().c_str());
+    std::fflush(stdout);
+}
+
+void ServerApplication::printSessions()
+{
+    const std::vector<OnlineEntry> entries = m_sessions->online();
+    std::printf("online sessions: %zu\n", entries.size());
+    for (const OnlineEntry& entry : entries) {
+        std::printf("  #%llu %s device=%s tunnels=%u up=%llu down=%llu %llus%s\n", static_cast<unsigned long long>(entry.sessionId),
+                    entry.username.c_str(), entry.deviceText.c_str(), entry.tunnels, static_cast<unsigned long long>(entry.uploadedBytes),
+                    static_cast<unsigned long long>(entry.downloadedBytes), static_cast<unsigned long long>(entry.durationSeconds),
+                    entry.lingering ? " (lingering)" : "");
+    }
     std::fflush(stdout);
 }

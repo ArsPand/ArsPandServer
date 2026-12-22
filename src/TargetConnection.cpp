@@ -53,6 +53,7 @@ void TargetConnection::onConnected()
 
     // bytes the client sent while we were connecting
     if (!m_buffer.empty()) {
+        m_tunnelStats->addUploaded(m_buffer.size());
         send(m_buffer.data(), m_buffer.size());
         std::string().swap(m_buffer);
     }
@@ -77,8 +78,10 @@ void TargetConnection::onConnectFailed()
 
 void TargetConnection::onReceiveData(const uint8_t* data, size_t length)
 {
-    if (m_streamId != 0)
+    if (m_streamId != 0) {
         m_tunnel->sendToStream(m_streamId, data, length);
+        m_tunnelStats->addDownloaded(length);
+    }
 }
 
 void TargetConnection::onReadEOF()
@@ -218,6 +221,7 @@ void TargetConnection::onStreamData(void* argument, uint32_t /*streamId*/, const
         break;
 
     case State::Relaying:
+        self->m_tunnelStats->addUploaded(length);
         self->send(data, length);
         break;
 

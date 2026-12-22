@@ -78,7 +78,7 @@ CommandLineOutcome ServerCommandLine::parse(int argc, char** argv, ServerConfig&
         } else if (option == "--response-header") {
             config.responseHeaders.emplace_back(value);
         } else if (option == "--keepalive" || option == "--handshake-timeout" || option == "--max-streams" || option == "--threads"
-                   || option == "--udp-idle" || option == "--udp-max-streams" || option == "--udp-max-datagram") {
+                   || option == "--session-linger" || option == "--reject-cache" || option == "--max-auth-per-minute" || option == "--udp-idle" || option == "--udp-max-streams" || option == "--udp-max-datagram") {
             if (!parseUnsigned(value, number)) {
                 std::fprintf(stderr, "invalid value for %s: %s\n", option.c_str(), value);
                 return CommandLineOutcome::Invalid;
@@ -87,6 +87,12 @@ CommandLineOutcome ServerCommandLine::parse(int argc, char** argv, ServerConfig&
                 config.keepAliveSeconds = static_cast<uint32_t>(number);
             else if (option == "--handshake-timeout")
                 config.handshakeTimeoutSeconds = static_cast<uint32_t>(number);
+            else if (option == "--session-linger")
+                config.sessionLingerSeconds = static_cast<uint32_t>(number);
+            else if (option == "--reject-cache")
+                config.rejectCacheSeconds = static_cast<uint32_t>(number);
+            else if (option == "--max-auth-per-minute")
+                config.maxAuthPerUserPerMinute = static_cast<uint32_t>(number);
             else if (option == "--udp-idle")
                 config.udpIdleSeconds = static_cast<uint32_t>(number);
             else if (option == "--udp-max-streams")
@@ -132,6 +138,9 @@ void ServerCommandLine::printUsage(const char* program)
         "  --response-header LINE    extra header of the 101 response, e.g. \"Connection: Upgrade\" (repeatable)\n"
         "  --keepalive SEC           mux ping interval, 0 = off (default %u)\n"
         "  --handshake-timeout SEC   time allowed for handshake + authentication (default %u)\n"
+        "  --session-linger SEC      a device session without tunnels is kept SEC seconds (default %u)\n"
+        "  --reject-cache SEC        a refused user/password is not asked again for SEC seconds (default %u)\n"
+        "  --max-auth-per-minute N   questions to the authenticator per user name per minute, 0 = no limit (default %u)\n"
         "  --max-streams N           concurrent streams per tunnel (default %zu)\n"
         "  --allow-private           allow TCP and UDP to loopback/private/link-local/multicast addresses\n"
                                   "                            (default: refused, except the local DNS 127.0.0.1:53 / [::1]:53)\n"
@@ -147,6 +156,7 @@ void ServerCommandLine::printUsage(const char* program)
         DefaultServerConfig::ListenAddress, DefaultServerConfig::ListenPort,
         DefaultServerConfig::TlsCommonName,
         DefaultServerConfig::KeepAliveSeconds, DefaultServerConfig::HandshakeTimeoutSeconds,
+        DefaultServerConfig::SessionLingerSeconds, DefaultServerConfig::RejectCacheSeconds, DefaultServerConfig::MaxAuthPerUserPerMinute,
         DefaultServerConfig::MaxStreamsPerTunnel,
         DefaultServerConfig::UdpIdleSeconds, DefaultServerConfig::UdpMaxStreamsPerTunnel, DefaultServerConfig::UdpMaxDatagram,
         DefaultServerConfig::Threads);
