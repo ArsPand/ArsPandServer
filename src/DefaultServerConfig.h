@@ -52,6 +52,12 @@ constexpr size_t UdpMaxDatagram = 8192;
 // Reactor threads. 0 = one per CPU core.
 constexpr int Threads = 0;
 
+// Web panel. Off unless "panel" is given; "panel" without an address listens on the loopback only.
+constexpr const char* PanelAddress = "127.0.0.1";
+constexpr uint16_t PanelPort = 8090;
+constexpr const char* PanelAdmin = "admin";
+constexpr uint32_t PanelSessionSeconds = 8 * 3600;
+
 } // namespace DefaultServerConfig
 
 #endif // DEFAULTSERVERCONFIG_H

@@ -2,7 +2,7 @@
 #   - BoringSSL  (TLS of the tunnel listener; the stock library is enough, the server needs no patch)
 #   - netRector  (epoll reactor, TCP / UDP / TLS sockets, the mux tunnel)
 #   - libEZRadius (RADIUS client: authentication, accounting, CoA / Disconnect; built static, MS-CHAP / EAP / RadSec not needed)
-# Later: RizWEB (the web panel).
+#   - RizWEB     (the HTTP / WebSocket server of the web panel, on the reactors of netRector)
 #
 # Each one is taken, in this order, from
 #   1. the option below      -DARSPANDSERVER_<NAME>_DIR=<checkout>
@@ -20,6 +20,8 @@ set(ARSPANDSERVER_NETRECTOR_DIR "" CACHE PATH "netRector checkout (default: ../n
 set(ARSPANDSERVER_NETRECTOR_REF "master" CACHE STRING "netRector branch / tag / commit fetched from GitHub")
 set(ARSPANDSERVER_LIBEZRADIUS_DIR "" CACHE PATH "libEZRadius checkout (default: ../libEZRadius, else fetched)")
 set(ARSPANDSERVER_LIBEZRADIUS_REF "master" CACHE STRING "libEZRadius branch / tag / commit fetched from GitHub")
+set(ARSPANDSERVER_RIZWEB_DIR "" CACHE PATH "RizWEB checkout (default: ../RizWEB, else fetched)")
+set(ARSPANDSERVER_RIZWEB_REF "master" CACHE STRING "RizWEB branch / tag / commit fetched from GitHub")
 set(ARSPANDSERVER_BORINGSSL_DIR "" CACHE PATH "BoringSSL source checkout (default: ../boringssl, else the pinned commit is fetched)")
 # the commit netRectorClient/scripts/fetch-boringssl.sh pins: known to build for Linux x86_64 and arm64
 set(ARSPANDSERVER_BORINGSSL_REF "583980e24fddd61ebf6c82a7ce33caceb4e353ea" CACHE STRING "BoringSSL commit fetched from GitHub")
@@ -83,3 +85,16 @@ set(EZRADIUS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(EZRADIUS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(EZRADIUS_ENABLE_CRYPTO OFF CACHE BOOL "" FORCE)
 add_subdirectory("${ARSPANDSERVER_LIBEZRADIUS_SOURCE}" "${CMAKE_BINARY_DIR}/libEZRadius" EXCLUDE_FROM_ALL)
+
+# ---------------------------------------------------------------------------- RizWEB
+# It reuses the netRector target (add_subdirectory), so the panel and the tunnels share one set of reactors.
+arspandserver_locate(ARSPANDSERVER_RIZWEB_SOURCE RizWEB "${ARSPANDSERVER_RIZWEB_DIR}"
+    "https://github.com/crazyfull/RizWEB.git" "${ARSPANDSERVER_RIZWEB_REF}")
+# zlib (gzip of the UI files) is optional. When cross-compiling, find_package() would pick up the host's library.
+if(CMAKE_CROSSCOMPILING)
+    set(CMAKE_DISABLE_FIND_PACKAGE_ZLIB TRUE)
+endif()
+set(RIZWEB_BUILD_APP OFF CACHE BOOL "" FORCE)
+set(RIZWEB_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(RIZWEB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+add_subdirectory("${ARSPANDSERVER_RIZWEB_SOURCE}" "${CMAKE_BINARY_DIR}/RizWEB" EXCLUDE_FROM_ALL)

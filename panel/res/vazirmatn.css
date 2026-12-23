@@ -1,0 +1,4 @@
+@font-face { font-display: swap; font-family: 'Vazirmatn'; font-style: normal; font-weight: 400; src: url('./fonts/vazirmatn/vazirmatn-v16-arabic_latin-regular.woff2') format('woff2'); }
+@font-face { font-display: swap; font-family: 'Vazirmatn'; font-style: normal; font-weight: 500; src: url('./fonts/vazirmatn/vazirmatn-v16-arabic_latin-500.woff2') format('woff2'); }
+@font-face { font-display: swap; font-family: 'Vazirmatn'; font-style: normal; font-weight: 700; src: url('./fonts/vazirmatn/vazirmatn-v16-arabic_latin-700.woff2') format('woff2'); }
+@font-face { font-display: swap; font-family: 'Vazirmatn'; font-style: normal; font-weight: 800; src: url('./fonts/vazirmatn/vazirmatn-v16-arabic_latin-800.woff2') format('woff2'); }

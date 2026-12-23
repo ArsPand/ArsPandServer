@@ -1,167 +1,85 @@
 #include "ServerCommandLine.h"
 
-#include "parseUnsigned.h"
-#include "splitHostPort.h"
+#include "ConfigOptions.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <unistd.h>
 
+namespace {
+
+std::string executableDirectory()
+{
+    char path[4096];
+    const ssize_t length = readlink("/proc/self/exe", path, sizeof(path) - 1);
+    if (length <= 0)
+        return ".";
+    path[length] = 0;
+    const std::string text = path;
+    return text.substr(0, text.find_last_of('/'));
+}
+
+} // namespace
+
+// The settings come from the defaults, then the settings file, then the command line (which wins).
 CommandLineOutcome ServerCommandLine::parse(int argc, char** argv, ServerConfig& config)
 {
+    const auto fail = [](const std::string& message) {
+        std::fprintf(stderr, "%s\n", message.c_str());
+        return CommandLineOutcome::Invalid;
+    };
+
+    ConfigOptions::Entries commandLine;
     for (int i = 1; i < argc; i++) {
         const std::string option = argv[i];
-
         if (option == "-h" || option == "--help") {
             printUsage(argv[0]);
             return CommandLineOutcome::ShowedHelp;
         }
-
+        // switches without a value
         if (option == "-v" || option == "--verbose") {
-            config.verbose = true;
+            commandLine.emplace_back("verbose", "true");
             continue;
         }
-
-        if (option == "--radius-fail-open") {
-            config.radius.failOpen = true;
+        if (option == "--tls" || option == "--udp" || option == "--allow-private" || option == "--radius-fail-open") {
+            commandLine.emplace_back(option.substr(2), "true");
+            continue;
+        }
+        if (option == "--udp-allow-private") {      // the old name
+            commandLine.emplace_back("allow-private", "true");
             continue;
         }
         if (option == "--no-udp") {
-            config.udpEnabled = false;
+            commandLine.emplace_back("udp", "false");
             continue;
         }
-
-        if (option == "--udp") {
-            config.udpEnabled = true;
-            continue;
-        }
-
-        if (option == "--allow-private" || option == "--udp-allow-private") {      // the second is the old name
-            config.allowPrivate = true;
-            continue;
-        }
-
-        if (option == "--tls") {
-            config.useTls = true;
+        if (option == "--panel" && (i + 1 >= argc || argv[i + 1][0] == '-')) {
+            commandLine.emplace_back("panel", std::string(DefaultServerConfig::PanelAddress) + ":" + std::to_string(DefaultServerConfig::PanelPort));
             continue;
         }
 
         // all remaining options take one value
-        if (i + 1 >= argc) {
-            std::fprintf(stderr, "missing value for %s\n", option.c_str());
-            return CommandLineOutcome::Invalid;
-        }
-        const char* value = argv[++i];
-        uint64_t number = 0;
+        if (i + 1 >= argc)
+            return fail("missing value for " + option);
+        const std::string value = argv[++i];
 
-        if (option == "--listen") {
-            if (!splitHostPort(value, config.listenAddress, config.listenPort)) {
-                std::fprintf(stderr, "invalid --listen value: %s\n", value);
-                return CommandLineOutcome::Invalid;
-            }
-        } else if (option == "--tls-cert") {
-            config.useTls = true;
-            config.tlsCertFile = value;
-        } else if (option == "--tls-key") {
-            config.useTls = true;
-            config.tlsKeyFile = value;
-        } else if (option == "--tls-name") {
-            config.tlsCommonName = value;
-        } else if (option == "--user") {
-            const std::string pair = value;
-            const size_t colon = pair.find(':');
-            if (colon == std::string::npos || colon == 0 || colon > 255 || pair.size() - colon - 1 > 255) {
-                std::fprintf(stderr, "invalid --user value (NAME:PASSWORD, at most 255 bytes each): %s\n", value);
-                return CommandLineOutcome::Invalid;
-            }
-            config.users.emplace_back(pair.substr(0, colon), pair.substr(colon + 1));
-        } else if (option == "--radius-server") {
-            std::string host;
-            uint16_t port = config.radius.authPort;
-            const std::string text = value;
-            if (text.find(':') == std::string::npos) {
-                host = text;                        // HOST: the default port
-            } else if (!splitHostPort(text, host, port) || port == 0) {
-                host.clear();
-            }
-            if (host.empty()) {
-                std::fprintf(stderr, "invalid --radius-server value (HOST or HOST:PORT): %s\n", value);
-                return CommandLineOutcome::Invalid;
-            }
-            config.radius.host = host;
-            config.radius.authPort = port;
-        } else if (option == "--radius-secret") {
-            config.radius.secret = value;
+        if (option == "--config") {
+            config.configFile = value;
+        } else if (option == "--panel-password") {
+            config.panelPassword = value;
         } else if (option == "--radius-secret-file") {
             std::ifstream file(value);
             std::string line;
-            if (!file || !std::getline(file, line) || line.empty()) {
-                std::fprintf(stderr, "cannot read the RADIUS secret from %s\n", value);
-                return CommandLineOutcome::Invalid;
-            }
-            while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
+            if (!file || !std::getline(file, line) || line.empty())
+                return fail("cannot read the RADIUS secret from " + value);
+            while (!line.empty() && line.back() == '\r')
                 line.pop_back();
-            config.radius.secret = line;
-        } else if (option == "--nas-identifier") {
-            config.radius.nasIdentifier = value;
-        } else if (option == "--nas-ip") {
-            config.radius.nasIp = value;
-        } else if (option == "--radius-acct-port" || option == "--radius-coa-port" || option == "--radius-timeout" || option == "--radius-retries"
-                   || option == "--radius-connections" || option == "--acct-interim") {
-            if (!parseUnsigned(value, number) || (option != "--radius-timeout" && option != "--acct-interim" && number > 65535)) {
-                std::fprintf(stderr, "invalid value for %s: %s\n", option.c_str(), value);
-                return CommandLineOutcome::Invalid;
-            }
-            if (option == "--radius-acct-port")
-                config.radius.acctPort = static_cast<uint16_t>(number);
-            else if (option == "--radius-coa-port")
-                config.radius.coaPort = static_cast<uint16_t>(number);
-            else if (option == "--radius-timeout")
-                config.radius.timeoutMs = static_cast<uint32_t>(number);
-            else if (option == "--radius-retries")
-                config.radius.retries = static_cast<uint32_t>(number);
-            else if (option == "--radius-connections")
-                config.radius.connections = static_cast<uint32_t>(number);
-            else
-                config.radius.defaultInterimSeconds = static_cast<uint32_t>(number);
-        } else if (option == "--ws-key") {
-            config.webSocketKey = value;
-        } else if (option == "--ws-accept") {
-            config.webSocketAccept = value;
-        } else if (option == "--response-header") {
-            config.responseHeaders.emplace_back(value);
-        } else if (option == "--keepalive" || option == "--handshake-timeout" || option == "--max-streams" || option == "--threads"
-                   || option == "--session-linger" || option == "--reject-cache" || option == "--max-auth-per-minute" || option == "--udp-idle" || option == "--udp-max-streams" || option == "--udp-max-datagram") {
-            if (!parseUnsigned(value, number)) {
-                std::fprintf(stderr, "invalid value for %s: %s\n", option.c_str(), value);
-                return CommandLineOutcome::Invalid;
-            }
-            if (option == "--keepalive")
-                config.keepAliveSeconds = static_cast<uint32_t>(number);
-            else if (option == "--handshake-timeout")
-                config.handshakeTimeoutSeconds = static_cast<uint32_t>(number);
-            else if (option == "--session-linger")
-                config.sessionLingerSeconds = static_cast<uint32_t>(number);
-            else if (option == "--reject-cache")
-                config.rejectCacheSeconds = static_cast<uint32_t>(number);
-            else if (option == "--max-auth-per-minute")
-                config.maxAuthPerUserPerMinute = static_cast<uint32_t>(number);
-            else if (option == "--udp-idle")
-                config.udpIdleSeconds = static_cast<uint32_t>(number);
-            else if (option == "--udp-max-streams")
-                config.udpMaxStreamsPerTunnel = static_cast<size_t>(number);
-            else if (option == "--udp-max-datagram") {
-                if (number < 512 || number > 65000) {
-                    std::fprintf(stderr, "--udp-max-datagram must be between 512 and 65000\n");
-                    return CommandLineOutcome::Invalid;
-                }
-                config.udpMaxDatagram = static_cast<size_t>(number);
-            } else if (option == "--max-streams")
-                config.maxStreamsPerTunnel = static_cast<size_t>(number);
-            else
-                config.threads = static_cast<int>(number);
+            commandLine.emplace_back("radius-secret", line);
+        } else if (option.rfind("--", 0) == 0 && ConfigOptions::find(option.substr(2))) {
+            commandLine.emplace_back(option.substr(2), value);
         } else {
             std::fprintf(stderr, "unknown option: %s\n", option.c_str());
             printUsage(argv[0]);
@@ -169,20 +87,32 @@ CommandLineOutcome ServerCommandLine::parse(int argc, char** argv, ServerConfig&
         }
     }
 
+    if (config.configFile.empty())
+        config.configFile = executableDirectory() + "/arspandserver.conf";
+
+    std::string error;
+    ConfigOptions::Entries file;
+    if (!ConfigOptions::readFile(config.configFile, file, error) || !ConfigOptions::applyEntries(file, config, error))
+        return fail(error);
+
+    for (const auto& entry : commandLine) {
+        // a list on the command line replaces the list of the file
+        if (config.lockedKeys.insert(entry.first).second)
+            ConfigOptions::clearList(entry.first, config);
+    }
+    if (!ConfigOptions::applyEntries(commandLine, config, error))
+        return fail("--" + error);
+
     if (config.radius.secret.empty()) {
         if (const char* fromEnvironment = std::getenv("ARSPAND_RADIUS_SECRET"))
             config.radius.secret = fromEnvironment;
     }
-    if (!config.radius.host.empty()) {
-        if (config.radius.secret.empty()) {
-            std::fprintf(stderr, "--radius-server needs the shared secret: --radius-secret, --radius-secret-file or ARSPAND_RADIUS_SECRET\n");
-            return CommandLineOutcome::Invalid;
-        }
-        if (!config.users.empty()) {
-            std::fprintf(stderr, "--user and --radius-server cannot be used together: with RADIUS the RADIUS server decides\n");
-            return CommandLineOutcome::Invalid;
-        }
+    if (config.panelPassword.empty()) {
+        if (const char* fromEnvironment = std::getenv("ARSPAND_PANEL_PASSWORD"))
+            config.panelPassword = fromEnvironment;
     }
+    if (!ConfigOptions::validate(config, error))
+        return fail(error);
 
     return CommandLineOutcome::Run;
 }
@@ -196,6 +126,12 @@ void ServerCommandLine::printUsage(const char* program)
         "that carry SOCKS5 requests, which it performs.\n"
         "\n"
         "options (defaults come from DefaultServerConfig.h):\n"
+        "  --config FILE             settings file, \"key = value\" lines with the names of these options\n"
+        "                            (default: arspandserver.conf next to the executable; the command line wins)\n"
+        "  --panel [IP:PORT]         web panel (default 127.0.0.1:8090 when no address is given)\n"
+        "  --panel-password P        password of the panel (prefer ARSPAND_PANEL_PASSWORD); --panel-admin NAME (admin)\n"
+        "  --panel-tls-cert FILE     serve the panel with HTTPS; with --panel-tls-key FILE\n"
+        "  --panel-root DIR          the UI files of the panel (default: panel/ next to the executable)\n"
         "  --listen IP:PORT          tunnel listener (default %s:%u)\n"
         "  --tls                     accept TLS (HTTPS) on the listener\n"
         "  --tls-cert FILE           certificate chain (PEM); with --tls-key. If both are omitted a\n"

@@ -1,0 +1,91 @@
+/* ---- helpers (fonts are NOT overridden: the theme + roboto.css/vazirmatn.css decide) ---- */
+.ltr { direction: ltr; unicode-bidi: plaintext; }
+.cursor-pointer { cursor: pointer; }
+.truncate { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- modal: same motion as Bootstrap's "modal fade" (fade .15s, dialog slides down .3s) ---- */
+.app-modal-enter-active, .app-modal-leave-active { transition: opacity .15s linear; }
+.app-modal-enter-from, .app-modal-leave-to { opacity: 0; }
+.app-modal-enter-active .modal-dialog, .app-modal-leave-active .modal-dialog { transition: transform .3s ease-out; }
+.app-modal-enter-from .modal-dialog, .app-modal-leave-to .modal-dialog { transform: translate(0, -50px); }
+.app-modal-root .modal-backdrop { z-index: 1050; }
+.app-modal-root .modal { z-index: 1055; overflow-y: auto; }
+
+/* ---- dropdown open/close animation (same motion as the theme's dropdownAnimation) ---- */
+.dd-enter-active { transition: opacity .25s ease, transform .25s ease; }
+.dd-leave-active { transition: opacity .15s ease, transform .15s ease; }
+.dd-enter-from { opacity: 0; transform: translate3d(0, -30px, 0); }
+.dd-leave-to { opacity: 0; transform: translate3d(0, -15px, 0); }
+/* the theme's own keyframe (dropdownAnimation) must never run: it restarted after our transition ended = menu opened twice */
+.dropdown-menu.mb-dd { animation: none !important; }
+
+/* ---- off-canvas sidebar: show the shadow only while the menu is open ---- */
+@media screen and (max-width: 991px) {
+  .sidebar-offcanvas { box-shadow: none; }
+  .sidebar-offcanvas.active { box-shadow: 0 0 14px 6px #0000006e; }
+}
+
+/* ---- toasts ---- */
+.toast-host { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 9999; display: flex; flex-direction: column; gap: 8px; width: min(92vw, 420px); pointer-events: none; }
+.toast-item { pointer-events: auto; cursor: pointer; padding: 10px 14px; border-radius: 8px; color: #fff; box-shadow: 0 6px 20px rgba(0, 0, 0, .35); font-size: 14px; }
+.toast-success { background: #198754; } .toast-error { background: #dc3545; } .toast-info { background: #0d6efd; } .toast-warning { background: #b8860b; }
+.toast-enter-active, .toast-leave-active { transition: all .25s ease; }
+.toast-enter-from, .toast-leave-to { opacity: 0; transform: translateY(-12px); }
+
+/* ---- tables / dashboard ---- */
+th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+th.sortable .fa { opacity: .5; margin-inline-start: 4px; }
+.stat-icon { width: 40px; height: 40px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 18px; }
+.icon-active { background: rgba(16,185,129,.18); color: #10b981; }
+.icon-expired { background: rgba(239,68,68,.18); color: #ef4444; }
+.icon-unused { background: rgba(245,158,11,.18); color: #f59e0b; }
+.icon-noprofile { background: rgba(156,163,175,.18); color: #9ca3af; }
+.summary-num { font-size: 26px; font-weight: 600; line-height: 1.1; }
+.summary-label { font-size: 12px; color: #9ca3af; margin-bottom: 4px; }
+.traffic-row td { padding: 3px 0; font-size: 13px; }
+.traffic-label { color: #9ca3af; }
+.bar-track { height: 8px; border-radius: 4px; background: rgba(255,255,255,.07); margin: 3px 0; overflow: hidden; }
+.bar-dl, .bar-ul { height: 100%; border-radius: 4px; min-width: 2px; transition: width .4s ease; }
+.bar-dl { background: #6366f1; } .bar-ul { background: #a5b4fc; }
+tr.row-new { animation: rowflash 1.6s ease-out; }
+@keyframes rowflash { from { background: rgba(255,193,7,.25); } to { background: transparent; } }
+textarea.form-control { min-height: 90px; }
+[v-cloak] { display: none; }
+/* menu opened upwards: slide in from below */
+.dd-flip.dd-enter-from, .dd-flip.dd-leave-to { transform: translate3d(0, 30px, 0); }
+/* ---- disabled fields keep the dark theme ---- */
+.form-select:disabled, .form-control:disabled { background-color: #1b1f27; color: #6c7293; opacity: .7; }
+/* ---- tabs: always one row, scroll sideways on narrow screens ---- */
+.nav-tabs { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.nav-tabs::-webkit-scrollbar { display: none; }
+.nav-tabs .nav-item { flex: 0 0 auto; }
+.nav-tabs .nav-link { white-space: nowrap; }
+/* ---- a disabled row: dimmed, but its action icons keep working ---- */
+tr.disabled { pointer-events: auto !important; }
+tr.disabled > td { color: #464953; }
+tr.disabled > td a { color: #6c7293; }
+.refresh-left { display: inline-block; min-width: 2.2em; text-align: right; font-variant-numeric: tabular-nums; }
+.brand-version { font-size: 10px; font-weight: 400; margin-left: 5px; color: #6c7293; vertical-align: baseline; letter-spacing: 0; }
+/* ---- compact modal forms ---- */
+.compact-form .form-group { margin-bottom: 0.65rem; }
+.compact-form label { margin-bottom: 0.25rem; font-size: 0.8rem; }
+.compact-form .row { --bs-gutter-x: 0.75rem; }
+/* ---- page header: wraps on narrow screens, equal action buttons ---- */
+.page-header { flex-wrap: wrap; gap: 0.5rem; }
+.page-header .page-title { min-width: 0; overflow-wrap: anywhere; }
+.page-header > div { flex-wrap: wrap; }
+.head-btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem; min-width: 34px; }
+.head-btn i { font-size: 14px; line-height: 1; }
+.modal-dialog.modal-wide { max-width: 620px; }
+@media (max-width: 575.98px) { .compact-form .input-group .form-control { min-width: 0; padding-left: .5rem; padding-right: .25rem; } }
+
+/* ---- phones: tabs wrap with a gap, table actions stay in one row, buttons never overlap ---- */
+.app-tabs { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+.app-tabs .nav-item { flex: 0 0 auto; }
+.app-tabs .nav-link { white-space: nowrap; }
+.table td .btn + .btn { margin-left: 0; }
+@media (max-width: 575.98px) {
+  .nav-tabs .nav-link { padding: .4rem .6rem; }
+  .table-responsive td, .table-responsive th { white-space: nowrap; }
+  .table-responsive td, .table-responsive th { padding-left: .5rem; padding-right: .5rem; }
+}

@@ -38,6 +38,28 @@ void ServerStats::channelClosed(TunnelStats& tunnel)
     m_activeChannels--;
 }
 
+ServerStats::Snapshot ServerStats::snapshot() const
+{
+    Snapshot s;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        s.tunnels = m_tunnels.size();
+    }
+    s.totalTunnels = m_totalTunnels;
+    s.rejectedHandshakes = m_rejectedHandshakes;
+    s.refusedAuth = m_refusedAuth;
+    s.channels = m_activeChannels;
+    s.totalChannels = m_totalChannels;
+    s.targets = m_activeTargets;
+    s.totalTargets = m_totalTargets;
+    s.udpStreams = m_activeUdpStreams;
+    s.totalUdpStreams = m_totalUdpStreams;
+    s.udpBytesUp = m_udpBytesUp;
+    s.udpBytesDown = m_udpBytesDown;
+    s.udpDropped = m_udpDropped;
+    return s;
+}
+
 std::string ServerStats::report() const
 {
     std::vector<std::shared_ptr<TunnelStats>> tunnels;

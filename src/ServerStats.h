@@ -35,6 +35,13 @@ public:
     void udpDown(size_t bytes) { m_udpDatagramsDown++; m_udpBytesDown += bytes; }
     void udpDropped() { m_udpDropped++; }
 
+    struct Snapshot {
+        uint64_t tunnels = 0, totalTunnels = 0, rejectedHandshakes = 0, refusedAuth = 0;
+        uint64_t channels = 0, totalChannels = 0, targets = 0, totalTargets = 0;
+        uint64_t udpStreams = 0, totalUdpStreams = 0, udpBytesUp = 0, udpBytesDown = 0, udpDropped = 0;
+    };
+    Snapshot snapshot() const;
+
     // Multi-line, human readable report.
     std::string report() const;
 
