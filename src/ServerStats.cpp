@@ -46,7 +46,6 @@ ServerStats::Snapshot ServerStats::snapshot() const
         s.tunnels = m_tunnels.size();
     }
     s.totalTunnels = m_totalTunnels;
-    s.rejectedHandshakes = m_rejectedHandshakes;
     s.refusedAuth = m_refusedAuth;
     s.channels = m_activeChannels;
     s.totalChannels = m_totalChannels;
@@ -72,12 +71,11 @@ std::string ServerStats::report() const
     std::string text;
 
     std::snprintf(line, sizeof(line),
-        "tunnels:            %zu active   (%llu accepted, %llu handshakes rejected, %llu logins refused)\n"
+        "tunnels:            %zu active   (%llu accepted, %llu logins refused)\n"
         "channels (streams): %llu active   (%llu total)\n"
         "target connections: %llu active   (%llu total)\n",
         tunnels.size(),
         static_cast<unsigned long long>(m_totalTunnels.load()),
-        static_cast<unsigned long long>(m_rejectedHandshakes.load()),
         static_cast<unsigned long long>(m_refusedAuth.load()),
         static_cast<unsigned long long>(m_activeChannels.load()),
         static_cast<unsigned long long>(m_totalChannels.load()),

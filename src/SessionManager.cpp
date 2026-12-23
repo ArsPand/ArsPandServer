@@ -516,6 +516,14 @@ size_t SessionManager::disconnectUser(const std::string& username, EndCause caus
     return found.size();
 }
 
+void SessionManager::forgetRefusals()
+{
+    for (Shard& shard : m_shards) {
+        std::lock_guard<std::mutex> lock(shard.mutex);
+        shard.refused.clear();
+    }
+}
+
 void SessionManager::shutdown()
 {
     std::vector<std::shared_ptr<DeviceSession>> sessions;

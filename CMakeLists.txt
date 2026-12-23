@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(ArsPandServer LANGUAGES C CXX)
+project(ArsPandServer VERSION 2.0.0 LANGUAGES C CXX ASM)
+# the version is shown by --version, the log and the footer of the web panel; change it here
 
 # ArsPandServer: the exit side of the ArsPand VPN tunnels (Linux only, built on netRector).
 #   ArsPandServer              the executable (fully static by default)
@@ -33,6 +34,13 @@ foreach(_config RELEASE MINSIZEREL)
 endforeach()
 
 include(cmake/ArsPandServerDependencies.cmake)
+include(cmake/EmbedPanel.cmake)
+add_compile_definitions(ARSPANDSERVER_VERSION="${PROJECT_VERSION}")
+
+# SQLite (the amalgamation in third_party/sqlite): the settings of the web panel
+add_library(ArsPandSqlite STATIC third_party/sqlite/sqlite3.c)
+target_include_directories(ArsPandSqlite PUBLIC third_party/sqlite)
+target_compile_definitions(ArsPandSqlite PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION SQLITE_DQS=0 SQLITE_DEFAULT_MEMSTATUS=0)
 
 add_executable(ArsPandServer
     src/main.cpp
@@ -42,8 +50,12 @@ add_executable(ArsPandServer
     src/SessionManager.cpp
     src/RadiusService.cpp
     src/ConfigOptions.cpp
+    src/Database.cpp
+    src/BinaryText.cpp
+    src/HandshakeResponse.cpp
+    src/TunnelManager.cpp
     src/panel/PanelService.cpp
-    src/panel/PasswordHash.cpp
+    src/panel/CertificateMaker.cpp
     src/ServerApplication.cpp
     src/ServerCommandLine.cpp
     src/ServerStats.cpp
@@ -51,28 +63,22 @@ add_executable(ArsPandServer
     src/TargetConnection.cpp
     src/UdpRelay.cpp
     src/DestinationPolicy.cpp
-    src/WebSocketServerHandshake.cpp
     src/Socks5RequestParser.cpp
     src/Socks5Reply.cpp
-    src/findHeaderValue.cpp
     src/parseUnsigned.cpp
     src/splitHostPort.cpp
     src/raiseFileDescriptorLimit.cpp
     src/blockControlSignals.cpp
 )
 target_include_directories(ArsPandServer PRIVATE src src/panel)
-target_link_libraries(ArsPandServer PRIVATE RizWEB EZRadius netRector)
+target_link_libraries(ArsPandServer PRIVATE RizWEB EZRadius netRector ArsPandSqlite)
+arspand_embed_panel(ArsPandServer)
 target_compile_options(ArsPandServer PRIVATE -Wall -Wextra)
 if(ARSPANDSERVER_STATIC)
     target_link_options(ArsPandServer PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
-# the UI of the web panel is served from the "panel" directory next to the executable
-add_custom_command(TARGET ArsPandServer POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/panel" "$<TARGET_FILE_DIR:ArsPandServer>/panel")
-
 install(TARGETS ArsPandServer RUNTIME DESTINATION bin)
-install(DIRECTORY panel DESTINATION bin)
 
 if(ARSPANDSERVER_BUILD_TESTS)
     enable_testing()

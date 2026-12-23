@@ -4,8 +4,7 @@ name: Build
 # Each job builds ArsPandServer together with netRector, libEZRadius and BoringSSL (cmake/ArsPandServerDependencies.cmake
 # fetches them) and publishes
 #   ArsPandServer-linux-<arch>.tar.gz
-#     bin/ArsPandServer
-#     bin/panel/            the UI of the web panel
+#     bin/ArsPandServer     (the files of the web panel are inside it)
 on:
   # Manual only: Actions -> Build -> Run workflow
   workflow_dispatch:
@@ -49,7 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: zlib (gzip of the panel files)
+      - name: zlib (RizWEB)
         if: matrix.name == 'linux-x86_64'
         run: dpkg -s zlib1g-dev >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y zlib1g-dev)
 
@@ -84,8 +83,7 @@ jobs:
         run: |
           mkdir -p dist/ArsPandServer-${{ matrix.name }}/bin
           cp build/ArsPandServer dist/ArsPandServer-${{ matrix.name }}/bin/
-          cp -r panel dist/ArsPandServer-${{ matrix.name }}/bin/
-          cp README.md dist/ArsPandServer-${{ matrix.name }}/ 2>/dev/null || true
+          cp -r README.md docs dist/ArsPandServer-${{ matrix.name }}/
           cd dist && tar czf ArsPandServer-${{ matrix.name }}.tar.gz ArsPandServer-${{ matrix.name }}
 
       - uses: actions/upload-artifact@v4

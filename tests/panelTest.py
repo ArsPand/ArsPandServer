@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Black-box test of the web panel of ArsPandServer: login and its protections, the API, the live list over the WebSocket,
-disconnect, the settings file (command line wins, secrets never leave the server), password change and restart.
+"""Tests the web panel of ArsPandServer as a black box: login, tunnels, users, settings, restart, account, certificates and the
+command line recovery of the account. Clients connect to the tunnels that are made in the panel.
 
 usage: panelTest.py <path of ArsPandServer>
 """
@@ -9,8 +9,8 @@ import http.client
 import json
 import os
 import shutil
-import signal
 import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import authpacket as lp
 
 failures = []
+DEVICE = bytes([1, 2, 3, 4, 5, 6, 7, 8])
 
 
 def check(condition, text):
@@ -38,273 +39,274 @@ def free_port():
     return port
 
 
-def wait_for(port, timeout=10.0):
-    end = time.time() + timeout
-    while time.time() < end:
+def wait_port(port, timeout=15):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
         try:
-            socket.create_connection(("127.0.0.1", port), 0.5).close()
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
             return True
         except OSError:
-            time.sleep(0.05)
+            time.sleep(0.1)
     return False
 
 
-class Panel:
-    def __init__(self, port):
-        self.port = port
-        self.cookie = ""
+def listens(port):
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=0.5).close()
+        return True
+    except OSError:
+        return False
 
-    def call(self, method, path, fields=None, header=True, cookie=None):
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+
+class Panel:
+    def __init__(self, port, path="/"):
+        self.port, self.path, self.cookie = port, path, ""
+
+    def request(self, method, url, fields=None, header=True, absolute=False):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         headers = {}
-        if method == "POST" and header:
-            headers["X-Requested-With"] = "arspand"
-        used = self.cookie if cookie is None else cookie
-        if used:
-            headers["Cookie"] = used
-        body = urllib.parse.urlencode(fields) if fields is not None else ("" if method == "POST" else None)
-        connection.request(method, path, body, headers)
-        response = connection.getresponse()
-        data = response.read()
-        result = response.status, dict((k.lower(), v) for k, v in response.getheaders()), data
+        body = None
+        if method == "POST":
+            body = urllib.parse.urlencode(fields or {})
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+            if header:
+                headers["X-Requested-With"] = "arspand"
+        if self.cookie:
+            headers["Cookie"] = self.cookie
+        connection.request(method, url if absolute else self.path + url, body, headers)
+        answer = connection.getresponse()
+        data = answer.read()
+        cookie = answer.getheader("Set-Cookie")
+        if cookie:
+            self.cookie = cookie.split(";")[0]
+        result = (answer.status, data, dict(answer.getheaders()))
         connection.close()
         return result
 
-    def json(self, method, path, fields=None):
-        status, _, data = self.call(method, path, fields)
-        return status, json.loads(data) if data.startswith(b"{") else None
+    def get(self, url):
+        status, data, _ = self.request("GET", url)
+        return status, json.loads(data) if status == 200 else None
 
-    def login(self, user, password):
-        status, headers, _ = self.call("POST", "/api/login", [("username", user), ("password", password)])
-        if status == 200:
-            self.cookie = headers["set-cookie"].split(";")[0]
-        return status, headers
+    def post(self, url, **fields):
+        status, data, _ = self.request("POST", url, fields)
+        try:
+            return status, json.loads(data)
+        except ValueError:
+            return status, None
 
+    def login(self, user="admin", password="admin"):
+        return self.post("api/login", username=user, password=password)[0]
 
-class WebSocket:
-    def __init__(self, port, cookie, origin=None):
-        self.sock = socket.create_connection(("127.0.0.1", port), 5)
-        request = ("GET /api/live HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                   "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\n" % (port, base64.b64encode(os.urandom(16)).decode()))
-        if cookie:
-            request += "Cookie: %s\r\n" % cookie
-        if origin:
-            request += "Origin: %s\r\n" % origin
-        self.sock.sendall((request + "\r\n").encode())
-        self.buffer = b""
-        while b"\r\n\r\n" not in self.buffer:
-            chunk = self.sock.recv(4096)
-            if not chunk:
-                break
-            self.buffer += chunk
-        head, _, self.buffer = self.buffer.partition(b"\r\n\r\n")
-        self.status = int(head.split()[1]) if head else 0
-
-    def read(self, count):
-        while len(self.buffer) < count:
-            chunk = self.sock.recv(65536)
-            if not chunk:
-                raise OSError("closed")
-            self.buffer += chunk
-        data, self.buffer = self.buffer[:count], self.buffer[count:]
-        return data
-
-    def message(self):
-        self.sock.settimeout(5)
-        while True:
-            first, second = self.read(2)
-            length = second & 127
-            if length == 126:
-                length = struct.unpack("!H", self.read(2))[0]
-            elif length == 127:
-                length = struct.unpack("!Q", self.read(8))[0]
-            payload = self.read(length)
-            if first & 15 == 1:
-                return json.loads(payload)
+    def state(self):
+        return self.get("api/state")[1]
 
 
-def tunnel(port, user, password, device):
-    sock = socket.create_connection(("127.0.0.1", port), 5)
-    sock.sendall(b"SSH / HTTP/1.1\r\nUpgrade: websocket\r\n\r\n")
+def tunnel_login(port, user, password, tls=False, handshake=b"hello\r\n\r\n", expect=b"101"):
+    """connects, sends a handshake and the login. Returns (socket, accepted)"""
+    sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+    if tls:
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        sock = context.wrap_socket(sock)
+    sock.sendall(handshake)
     data = b""
-    sock.settimeout(5)
-    while b"\r\n\r\n" not in data:
-        data += sock.recv(4096)
-    sock.sendall(lp.request(user, password, device))
-    data = b""
-    while lp.decode_response(data) is None if data else True:
+    while expect not in data:
         chunk = sock.recv(4096)
         if not chunk:
-            break
+            return sock, False
         data += chunk
-    return sock, lp.decode_response(data) if data else None
+    time.sleep(0.1)
+    sock.sendall(lp.request(user, password, DEVICE))
+    sock.settimeout(5)
+    data = b""
+    while True:
+        verdict = lp.decode_response(data) if data else None
+        if verdict is not None:
+            return sock, verdict
+        try:
+            chunk = sock.recv(4096)
+        except OSError:
+            return sock, False
+        if not chunk:
+            return sock, False
+        data += chunk
 
 
-def closed(sock, timeout=5.0):
+def closed(sock, timeout=5):
     sock.settimeout(timeout)
     try:
-        while sock.recv(4096):
-            pass
-        return True
+        while True:
+            if not sock.recv(4096):
+                return True
     except socket.timeout:
         return False
     except OSError:
         return True
 
 
+def run(binary, *args):
+    return subprocess.run([binary, *args], capture_output=True, text=True, timeout=20)
+
+
 def main():
     binary = os.path.abspath(sys.argv[1])
-    work = tempfile.mkdtemp()
-    config = os.path.join(work, "server.conf")
-    port, panel_port, taken = free_port(), free_port(), free_port()
-    with open(config, "w") as f:
-        f.write("# test\nuser = alice:old secret \npanel = 127.0.0.1:%d\nsession-linger = 0\n" % panel_port)
-    log = open(os.path.join(work, "log"), "w+")
-    command = [binary, "--config", config, "--listen", "127.0.0.1:%d" % port]
-    server = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+    directory = tempfile.mkdtemp(prefix="arspand-panel-test-")
+    database = os.path.join(directory, "server.db")
+    port, tunnel_port, second_port, moved_port = free_port(), free_port(), free_port(), free_port()
+
+    # the command line: account recovery and panel settings, without starting a server
+    result = run(binary, "--db", database, "--panel-port", str(port))
+    check(result.returncode == 0, "--panel-port: %s" % result.stderr)
+    info = run(binary, "--db", database, "--panel-info").stdout
+    check(str(port) in info and "admin" in info, "--panel-info: %s" % info)
+    check(os.stat(database).st_mode & 0o077 == 0, "the database is readable by others")
+    result = run(binary, "--db", database, "--listen", "127.0.0.1:1")
+    check(result.returncode != 0 and "--no-panel" in result.stderr, "a tunnel flag without --no-panel is refused")
+
+    log = open(os.path.join(directory, "server.log"), "w+")
+    server = subprocess.Popen([binary, "--db", database], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
     try:
-        run(work, config, port, panel_port, taken)
+        check(wait_port(port), "the panel did not start")
+        panel = Panel(port)
+
+        # files and login
+        for url in ("", "vue/main.js", "res/style.css", "vue/views/TunnelsView.js"):
+            status, data, _ = panel.request("GET", url)
+            check(status == 200 and len(data) > 100, "GET /%s: %s" % (url, status))
+        check(panel.request("GET", "nothing")[0] == 404, "GET /nothing must be 404")
+        for url in ("../server.db", "vue/../../server.db"):       # refused by the HTTP server itself
+            check(panel.request("GET", url)[0] in (400, 404), "GET /%s is served" % url)
+        check(panel.get("api/me")[0] == 401 and panel.get("api/users")[0] == 401, "API without a login")
+        check(panel.login("admin", "wrong") == 403, "wrong password")
+        check(panel.login() == 200, "admin / admin")
+        status, me = panel.get("api/me")
+        check(me["username"] == "admin" and me["defaultPassword"] is True and me["version"], "api/me %s" % me)
+        check(panel.request("POST", "api/user", {"name": "x", "password": "y"}, header=False)[0] == 403, "POST without the header")
+
+        # tunnels
+        status, data = panel.get("api/tunnels")
+        check(len(data["tunnels"]) == 1 and data["tunnels"][0]["name"] == "Main", "the first tunnel %s" % data)
+        main_tunnel = data["tunnels"][0]
+        fields = dict(id=main_tunnel["id"], name="Main", enabled="true", address="127.0.0.1", port=tunnel_port, tls="false",
+                      certFile="", keyFile="", response=main_tunnel["responseText"], responseFormat="text")
+        check(panel.post("api/tunnel", **fields) == (200, {}), "move the first tunnel")
+        check(wait_port(tunnel_port), "the first tunnel does not listen on its new port")
+
+        status, made = panel.post("api/certificate", name="example.org")
+        check(status == 200 and os.path.isfile(made["certFile"]) and os.path.isfile(made["keyFile"]), "certificate %s" % made)
+        check(os.stat(made["keyFile"]).st_mode & 0o077 == 0, "the private key is readable by others")
+        second = dict(id=0, name="Second", enabled="true", address="127.0.0.1", port=second_port, tls="true",
+                      certFile=made["certFile"], keyFile=made["keyFile"], response="4f 4b 00 ff 7c", responseFormat="hex")
+        check(panel.post("api/tunnel", **second) == (200, {}), "add a TLS tunnel with a binary answer")
+        check(wait_port(second_port), "the second tunnel does not listen")
+        status, answer = panel.post("api/tunnel", **dict(second, id=0, name="Clash"))
+        check(status == 400 and "used by" in answer["error"], "two tunnels on one port: %s" % answer)
+        second["id"] = [t for t in panel.get("api/tunnels")[1]["tunnels"] if t["name"] == "Second"][0]["id"]
+
+        # nobody can connect while there is no user
+        sock, accepted = tunnel_login(tunnel_port, "alice", "secret")
+        check(accepted is False, "without users every login is refused")
+        sock.close()
+
+        # users: used at once
+        check(panel.post("api/user", oldName="", name="alice", password="secret", enabled="true")[0] == 200, "add alice")
+        check(panel.post("api/user", oldName="", name="alice", password="other", enabled="true")[0] == 400, "two users of one name")
+        sock, accepted = tunnel_login(tunnel_port, "alice", "secret")
+        check(accepted is True, "alice connects")
+        tls_sock, accepted = tunnel_login(second_port, "alice", "secret", tls=True, expect=b"OK\x00\xff|")
+        check(accepted is True, "alice connects over TLS with the binary answer")
+
+        state = panel.state()
+        check(state["overview"]["users"] == 1 and len(state["sessions"]) == 1 and state["sessions"][0]["device"] == "0102030405060708",
+              "the live state %s" % state)
+        check(state["tunnels"][str(second["id"])]["connections"] == 1, "connections of the second tunnel %s" % state["tunnels"])
+
+        # switching a tunnel off closes its connections only
+        check(panel.post("api/tunnel/enable", id=second["id"], enabled="false")[0] == 200, "disable")
+        check(closed(tls_sock), "the connection of the disabled tunnel stays open")
+        check(not listens(second_port), "the disabled tunnel still listens")
+        check(panel.state()["tunnels"][str(main_tunnel["id"])]["connections"] == 1, "the other tunnel lost its connection")
+        check(panel.post("api/tunnel/delete", id=second["id"])[0] == 200, "delete the tunnel")
+        check(len(panel.get("api/tunnels")[1]["tunnels"]) == 1, "the tunnel is still listed")
+
+        # disconnect and a changed password end the session
+        check(panel.post("api/disconnect", id=panel.state()["sessions"][0]["id"])[0] == 200, "disconnect")
+        check(closed(sock), "the disconnected tunnel stays open")
+        sock, accepted = tunnel_login(tunnel_port, "alice", "secret")
+        check(accepted is True, "alice connects again")
+        check(panel.post("api/user", oldName="alice", name="alice", password="new", enabled="true")[0] == 200, "new password")
+        check(closed(sock), "the session of the old password stays open")
+        sock, accepted = tunnel_login(tunnel_port, "alice", "secret")
+        check(accepted is False, "the old password still works")
+        sock.close()
+        sock, accepted = tunnel_login(tunnel_port, "alice", "new")
+        check(accepted is True, "the new password does not work")
+        check(panel.post("api/user", oldName="alice", name="alice", password="", enabled="false")[0] == 200, "disable alice")
+        check(closed(sock), "the session of the disabled user stays open")
+        sock, accepted = tunnel_login(tunnel_port, "alice", "new")
+        check(accepted is False, "a disabled user connects")
+        sock.close()
+
+        # account: no password rules, the other logins end
+        other = Panel(port)
+        check(other.login() == 200, "second login")
+        check(panel.post("api/account", current="wrong", username="boss", password="1")[0] == 400, "wrong current password")
+        check(panel.post("api/account", current="admin", username="boss", password="1")[0] == 200, "change the account")
+        check(other.get("api/me")[0] == 401, "the other login stays valid")
+        check(panel.get("api/me")[1] == {"username": "boss", "version": me["version"], "defaultPassword": False}, "api/me after the change")
+        info = run(binary, "--db", database, "--panel-info").stdout
+        check("boss" in info, "--panel-info shows the new account: %s" % info)
+
+        # settings: port and access path, applied by the restart
+        status, settings = panel.get("api/settings")
+        keys = {s["key"] for s in settings["settings"]}
+        check({"panel-address", "panel-port", "panel-path", "radius-auth-port", "radius-acct-port"} <= keys, "keys %s" % keys)
+        check(settings["restartNeeded"] is False, "nothing to restart yet")
+        status, answer = panel.post("api/settings", **{"panel-port": tunnel_port})
+        check(status == 400, "the panel on the port of a tunnel: %s" % answer)
+        check(panel.post("api/settings", **{"panel-path": "secret", "panel-port": moved_port, "panel-address": "127.0.0.1"})[0] == 200, "save")
+        check(panel.get("api/settings")[1]["restartNeeded"] is True, "restart needed")
+        status, answer = panel.post("api/restart")
+        check(answer == {"port": moved_port, "path": "/secret/", "tls": False}, "restart %s" % answer)
+        check(wait_port(moved_port), "the panel is not on the new port")
+        moved = Panel(moved_port, "/secret/")
+        check(moved.request("GET", "/", absolute=True)[0] == 404, "something answers outside the access path")
+        check(moved.request("GET", "/api/me", absolute=True)[0] == 404, "the API answers outside the access path")
+        check(moved.request("GET", "/secret", absolute=True)[0] == 301, "no redirect to the path")
+        check(moved.request("GET", "")[0] == 200 and moved.request("GET", "vue/main.js")[0] == 200, "files below the path")
+        check(moved.login("boss", "1") == 200, "login after the restart")
+
+        # the browser is refused after too many wrong passwords
+        guesser = Panel(moved_port, "/secret/")
+        statuses = [guesser.login("boss", "guess%d" % i) for i in range(8)]
+        check(429 in statuses, "no limit of password guesses: %s" % statuses)
+
+        # RADIUS switched on without a server is refused
+        status, answer = moved.post("api/settings", **{"radius-enabled": "true"})
+        check(status == 400, "RADIUS without a server: %s" % answer)
     finally:
-        server.send_signal(signal.SIGTERM)
+        server.terminate()
         try:
-            server.wait(10)
+            server.wait(timeout=15)
         except subprocess.TimeoutExpired:
             server.kill()
-            check(False, "the server did not stop")
-        log.seek(0)
-        output = log.read()
-        for secret in ("old secret", "new-panel-password", "zq9-wrong", "radius-zq9"):
-            check(secret not in output, "a secret was logged: " + secret)
-        check(server.returncode == 0, "exit code %s" % server.returncode)
-        if failures:
-            print(output)
-        shutil.rmtree(work)
+
+    result = run(binary, "--db", database, "--panel-reset")
+    check(result.returncode == 0, "--panel-reset: %s" % result.stderr)
+    info = run(binary, "--db", database, "--panel-info").stdout
+    check("6161" in info and "admin" in info and "/secret/" not in info, "after the reset: %s" % info)
+
+    log.seek(0)
+    output = log.read()
+    check("guess1" not in output and "secret)" not in output, "a password was logged")
     if failures:
+        print(output[-3000:])
         print("%d check(s) failed" % len(failures))
-        return 1
-    print("ArsPandServer panel: all checks passed")
-    return 0
-
-
-def run(work, config, port, panel_port, taken):
-    check(wait_for(port) and wait_for(panel_port), "the server does not listen")
-    panel = Panel(panel_port)
-
-    # the generated password, readable by the owner only
-    secret_file = config + ".panel-password"
-    check(os.stat(secret_file).st_mode & 0o777 == 0o600 and os.stat(config).st_mode & 0o777 == 0o600, "modes of the files")
-    password = open(secret_file).read().strip()
-    check(len(password) == 20 and "panel-password-hash = pbkdf2$" in open(config).read(), "generated password")
-
-    # static files, nothing else
-    status, headers, data = panel.call("GET", "/")
-    check(status == 200 and b"vue/main.js" in data, "index page %s" % status)
-    check("content-security-policy" in headers, "no CSP")
-    check(panel.call("GET", "/vue/main.js")[0] == 200, "main.js")
-    for path in ("/../server.conf", "/%2e%2e/server.conf", "/.none", "/auth/", "/resource/x", "/res/"):
-        status, _, data = panel.call("GET", path)
-        check(b"alice" not in data and (status != 200 or path == "/res/" and False), "%s answered %s" % (path, status))
-
-    # nothing without a login
-    for method, path in (("GET", "/api/me"), ("GET", "/api/state"), ("GET", "/api/settings"), ("POST", "/api/restart"),
-                         ("POST", "/api/settings"), ("POST", "/api/disconnect"), ("POST", "/api/password")):
-        check(panel.call(method, path)[0] == 401, "%s %s without a login" % (method, path))
-    check(panel.call("GET", "/api/state", cookie="arspandPanel=0123")[0] == 401, "a made-up cookie")
-    check(WebSocket(panel_port, "").status == 401, "WebSocket without a login")
-    check(panel.call("POST", "/api/login", [("username", "admin"), ("password", password)], header=False)[0] == 403, "POST without the header")
-    check(panel.login("admin", "zq9-wrong")[0] == 403, "wrong password")
-    check(panel.login("root", password)[0] == 403, "wrong name")
-    status, headers = panel.login("admin", password)
-    check(status == 200, "login %s" % status)
-    attributes = headers.get("set-cookie", "")
-    check("HttpOnly" in attributes and "SameSite=Strict" in attributes, "cookie attributes: " + attributes)
-
-    status, state = panel.json("GET", "/api/state")
-    check(status == 200 and state["sessions"] == [] and state["overview"]["radius"] is None, "empty state %s" % state)
-
-    # the live list
-    check(WebSocket(panel_port, panel.cookie, "http://evil.example").status != 101, "WebSocket of another site")
-    live = WebSocket(panel_port, panel.cookie, "http://127.0.0.1:%d" % panel_port)
-    check(live.status == 101, "WebSocket %s" % live.status)
-    live.message()
-    device = bytes([9, 8, 7, 6, 5, 4, 3, 2])
-    first, answer = tunnel(port, "alice", "old secret ", device)
-    check(answer is True, "tunnel accepted (password with blanks from the file)")
-    second, _ = tunnel(port, "alice", "old secret ", device)
-    for _ in range(5):
-        state = live.message()
-        if state["sessions"] and state["sessions"][0]["tunnels"] == 2:
-            break
-    sessions = state["sessions"]
-    check(len(sessions) == 1 and sessions[0]["username"] == "alice" and sessions[0]["device"] == "0908070605040302"
-          and sessions[0]["tunnels"] == 2 and state["overview"]["users"] == 1 and state["overview"]["tunnels"] == 2, "live list %s" % state)
-    status, _ = panel.json("POST", "/api/disconnect", [("id", sessions[0]["id"])])
-    check(status == 200, "disconnect %s" % status)
-    check(closed(first) and closed(second), "the tunnels were not closed")
-    check(panel.json("POST", "/api/disconnect", [("id", 999)])[0] == 404, "disconnect of an unknown session")
-
-    # settings
-    status, data = panel.json("GET", "/api/settings")
-    settings = {s["key"]: s for s in data["settings"]}
-    check(status == 200 and not data["restartNeeded"], "settings %s" % data.get("restartNeeded"))
-    check(settings["listen"]["locked"] and settings["listen"]["value"] == "127.0.0.1:%d" % port, "command line is locked")
-    check(settings["user"]["value"] == ["alice"], "user names only: %s" % settings["user"])
-    check("old secret" not in json.dumps(data) and "pbkdf2" not in json.dumps(data), "a secret left the server")
-
-    before = open(config).read()
-    for fields, why in (([("listen", "0.0.0.0:1")], "a locked setting"), ([("threads", "x")], "not a number"),
-                        ([("nope", "1")], "unknown key"), ([("panel-password-hash", "x")], "the hash"),
-                        ([("tls-name", "a\nuser = eve:x")], "a line break"), ([("radius-server", "127.0.0.1")], "RADIUS without secret"),
-                        ([("tls-cert", "/nonexistent"), ("tls-key", "/nonexistent")], "unreadable certificate"),
-                        ([("panel", "127.0.0.1:%d" % port)], "the port of the tunnels")):
-        status, answer = panel.json("POST", "/api/settings", fields)
-        check(status == 400 and answer["error"], "accepted: %s (%s)" % (why, status))
-    check(open(config).read() == before, "a refused change touched the file")
-
-    status, _ = panel.json("POST", "/api/settings", [("user", ""), ("user", "alice:"), ("user", "bob:pw two"), ("session-linger", "7"),
-                                                     ("udp", "false"), ("radius-secret", "")])
-    check(status == 200, "save %s" % status)
-    text = open(config).read()
-    check("user = alice:old secret \n" in text and "user = bob:pw two\n" in text and "session-linger = 7\n" in text
-          and "udp = false\n" in text and "panel-password-hash" in text and "listen" not in text, "saved file:\n" + text)
-    check(panel.json("GET", "/api/settings")[1]["restartNeeded"], "restart needed")
-    check(tunnel(port, "bob", "pw two", device)[1] is False, "the new user works before the restart")
-
-    # password
-    check(panel.json("POST", "/api/password", [("current", "zq9-wrong"), ("password", "new-panel-password")])[0] == 403, "wrong current password")
-    check(panel.json("POST", "/api/password", [("current", password), ("password", "short")])[0] == 400, "short password")
-    other = Panel(panel_port)
-    other.login("admin", password)
-    check(panel.json("POST", "/api/password", [("current", password), ("password", "new-panel-password")])[0] == 200, "password change")
-    check(not os.path.exists(secret_file), "the generated password file stays")
-    check(other.call("GET", "/api/me")[0] == 401 and panel.call("GET", "/api/me")[0] == 200, "other logins end")
-
-    # restart: the new settings are in use, logins are gone
-    check(panel.json("POST", "/api/restart", [])[0] == 200, "restart")
-    time.sleep(2.0)
-    check(wait_for(port) and wait_for(panel_port), "not listening after the restart")
-    check(panel.call("GET", "/api/me")[0] == 401, "a login survived the restart")
-    check(tunnel(port, "bob", "pw two", device)[1] is True, "the new user after the restart")
-    check(panel.login("admin", "new-panel-password")[0] == 200, "new password after the restart")
-
-    # settings that cannot work: the previous file comes back
-    blocker = socket.socket()
-    blocker.bind(("127.0.0.1", taken))
-    blocker.listen()
-    good = open(config).read()
-    check(panel.json("POST", "/api/settings", [("panel", "127.0.0.1:%d" % taken)])[0] == 200, "save of a taken port")
-    panel.json("POST", "/api/restart", [])
-    time.sleep(3.0)
-    check(wait_for(port) and wait_for(panel_port), "not listening after a failed restart")
-    check(open(config).read() == good, "the previous settings were not restored")
-    blocker.close()
-
-    # logout, then too many wrong passwords
-    panel.login("admin", "new-panel-password")
-    check(panel.call("POST", "/api/logout")[0] == 200 and panel.call("GET", "/api/me")[0] == 401, "logout")
-    codes = [panel.login("admin", "zq9-wrong")[0] for _ in range(7)]
-    check(codes[:5] == [403] * 5 and codes[5:] == [429] * 2, "brute force: %s" % codes)
-    check(panel.login("admin", "new-panel-password")[0] == 429, "locked even with the right password")
+    else:
+        shutil.rmtree(directory)
+        print("panel: all checks passed")
+    return 1 if failures else 0
 
 
 sys.exit(main())

@@ -5,7 +5,7 @@
 #include "SessionManager.h"
 #include "ServerConfig.h"
 #include "ServerStats.h"
-#include "WebSocketServerHandshake.h"
+#include "TunnelManager.h"
 
 #include "clsMultiplexedTunnel.h"
 
@@ -14,13 +14,13 @@
 
 // One accepted tunnel connection from ArsPandCore (possibly through a CDN).
 //
-//   1. handshake       whatever the client sends first is answered with a 101 (nothing is sent when the client has no handshake and
-//                      starts with its login)
+//   1. handshake       whatever the client sends first is answered with what the tunnel is configured to answer (nothing is sent
+//                      when the client has no handshake and starts with its login)
 //   2. authentication  the login packet (bytes 0..254, Authentication.h / AuthPacket.h) with the user name and password; refused = closed
 //   3. mux             only now frames are interpreted; every new stream becomes a TargetConnection
 class ServerTunnel : public netrector::MultiplexedTunnel {
 public:
-    ServerTunnel(const ServerConfig& config, const WebSocketServerHandshake& handshake, SessionManager& sessions, ServerStats& stats);
+    ServerTunnel(const ServerConfig& config, std::shared_ptr<const TunnelRuntime> runtime, SessionManager& sessions, ServerStats& stats);
 
     // Called after the handshake succeeded (and after TLS, if it is enabled).
     void onAccepted() override;
@@ -36,7 +36,7 @@ private:
         AwaitingAuth,       // handshake answered, the login packet is not complete yet
         Deciding,           // the login is with the session manager / the authenticator; bytes that arrive are kept
         Established,        // authenticated, mux frames are processed
-        Rejected            // handshake or authentication refused, waiting for the connection to close
+        Rejected            // authentication refused, waiting for the connection to close
     };
 
     static void handleNewStream(void* argument, uint32_t streamId, Stream* stream);
@@ -45,11 +45,11 @@ private:
     void processAuthentication();
     void establish(const std::shared_ptr<DeviceSession>& session, std::string pending);
     void loginDecided(const LoginResult& result);
-    void rejectHandshake();
     void refuseAuthentication(const char* reason);
 
     const ServerConfig& m_config;
-    const WebSocketServerHandshake& m_handshake;
+    const std::shared_ptr<const TunnelRuntime> m_runtime;
+    bool m_counted = false;                         // in m_runtime->connections->established
     SessionManager& m_sessions;
     std::shared_ptr<TunnelControl> m_control;       // lets other threads reach this tunnel (late answers, disconnect)
     ServerStats& m_stats;

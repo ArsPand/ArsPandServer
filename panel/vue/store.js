@@ -3,7 +3,7 @@ import { reactive } from '../res/vue.esm-browser.prod.js'
 import { api, setUnauthorizedHandler } from './api.js'
 
 export const auth = reactive({ user: null })
-export const live = reactive({ connected: false, overview: null, sessions: [] })
+export const live = reactive({ connected: false, overview: null, tunnels: {}, sessions: [] })
 
 let socket = null
 let retry = 0
@@ -19,6 +19,7 @@ function connect() {
     if (data.loggedOut) return signedOut()
     live.overview = data.overview
     live.sessions = data.sessions
+    live.tunnels = data.tunnels
   }
   socket.onclose = () => {
     live.connected = false
@@ -46,6 +47,7 @@ function disconnect() {
   live.connected = false
   live.overview = null
   live.sessions = []
+  live.tunnels = {}
 }
 
 export function signedOut() {
@@ -71,4 +73,9 @@ export async function login(username, password) {
 export async function logout() {
   await api.logout()
   signedOut()
+}
+
+// after a change of the account: the name in the top bar and the default password warning
+export async function refreshMe() {
+  auth.user = await api.me()
 }

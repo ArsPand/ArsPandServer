@@ -64,8 +64,8 @@ public:
 
     const uint64_t id;
     const std::string username;
-    const std::string deviceId;             // 8 bytes, empty = legacy login
-    const std::string deviceText;           // 16 hex digits or "legacy"
+    const std::string deviceId;             // 8 bytes
+    const std::string deviceText;           // 16 hex digits
     const std::string peer;                 // the client address of its first tunnel
     const std::string accountingId;         // unique Acct-Session-Id
     const std::chrono::steady_clock::time_point startedAt;
@@ -169,6 +169,9 @@ public:
 
     std::vector<OnlineEntry> online() const;
     size_t sessionCount() const;
+
+    // the accounts changed: what was refused before may be right now
+    void forgetRefusals();
 
     // close all tunnels of a session / of every session of a user; the session ends when the last one is closed. Returns how many sessions.
     size_t disconnectSession(uint64_t sessionId, EndCause cause = EndCause::Disconnected);

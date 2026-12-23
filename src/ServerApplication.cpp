@@ -1,13 +1,11 @@
 #include "ServerApplication.h"
 
 #include "PanelService.h"
-#include "ServerTunnel.h"
 #include "blockControlSignals.h"
 #include "raiseFileDescriptorLimit.h"
 
 #include "clsLog.h"
 #include "clsServer.h"
-#include "clsTLSContext.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -22,16 +20,18 @@
 
 using namespace netrector;
 
-ServerApplication::ServerApplication(const ServerConfig& config)
+ServerApplication::ServerApplication(const ServerConfig& config, Database* database)
     : m_config(config)
-    , m_handshake(m_config)
+    , m_database(database)
 {
-    if (!m_config.radius.host.empty()) {
+    if (m_config.radius.enabled) {
         auto radius = std::make_unique<RadiusService>(m_config.radius);
         m_radius = radius.get();
         m_authenticator = std::move(radius);
     } else {
-        m_authenticator = std::make_unique<LocalAuthenticator>(m_config.users);
+        auto local = std::make_unique<LocalAuthenticator>(m_config.users);
+        m_local = local.get();
+        m_authenticator = std::move(local);
     }
 
     SessionManager::Options options;
@@ -45,40 +45,7 @@ ServerApplication::ServerApplication(const ServerConfig& config)
     }
 }
 
-TCPSocket* ServerApplication::createTunnel(void* context)
-{
-    ServerApplication* application = static_cast<ServerApplication*>(context);
-    ServerTunnel* tunnel = new ServerTunnel(application->m_config, application->m_handshake, *application->m_sessions, application->m_stats);
-    if (application->m_tlsContext)
-        tunnel->enableTLS(application->m_tlsContext);   // onAccepted() is called after the TLS handshake
-    return tunnel;
-}
-
-TLSContext* ServerApplication::createTlsContext()
-{
-    const bool hasCert = !m_config.tlsCertFile.empty();
-    const bool hasKey = !m_config.tlsKeyFile.empty();
-    if (hasCert != hasKey) {
-        NR_LOG(LOG_ERROR, "[server] --tls-cert and --tls-key must be given together");
-        return nullptr;
-    }
-
-    std::string error;
-    TLSContext* context = nullptr;
-    if (hasCert) {
-        context = TLSContext::createServer(m_config.tlsCertFile.c_str(), m_config.tlsKeyFile.c_str(), &error);
-    } else {
-        context = TLSContext::createServerSelfSigned(m_config.tlsCommonName.c_str(), &error);
-        if (context)
-            NR_LOG(LOG_WARN, "[server] no certificate given: generated a self-signed one (CN=%s)", m_config.tlsCommonName.c_str());
-    }
-
-    if (!context)
-        NR_LOG(LOG_ERROR, "[server] TLS is not available: %s", error.c_str());
-    return context;
-}
-
-int ServerApplication::run(void (*started)())
+int ServerApplication::run(void (*started)(Database*))
 {
     // Must happen before the reactor threads exist so that they inherit the signal mask.
     sigset_t signals = blockControlSignals();
@@ -90,28 +57,23 @@ int ServerApplication::run(void (*started)())
         ? m_config.threads
         : static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
 
-    // Declared before the server so that it outlives every socket.
-    std::unique_ptr<TLSContext> tlsContext;
-    if (m_config.useTls) {
-        tlsContext.reset(createTlsContext());
-        if (!tlsContext)
-            return 1;
-        m_tlsContext = tlsContext.get();
-    }
-
-    // Declared before the server too: the connections of the panel refer to it.
+    // Both are declared before the server so that they outlive every socket.
+    TunnelManager tunnels(m_config, *m_sessions, m_stats);
     std::unique_ptr<PanelService> panel;
 
     Server server(maxConnections, threads);
     server.setUseGarbageCollector(false);
+    tunnels.attach(&server);
+    tunnels.apply(m_config.tunnels);
 
-    if (!server.AddNewListener(m_config.listenPort, m_config.listenAddress.c_str(), &ServerApplication::createTunnel, this)) {
-        NR_LOG(LOG_ERROR, "[server] cannot listen on %s:%u", m_config.listenAddress.c_str(), m_config.listenPort);
-        return 1;
-    }
-
-    if (m_config.panelPort != 0) {
-        panel = std::make_unique<PanelService>(m_config, *m_sessions, m_stats, m_radius, m_authenticator->description());
+    if (!m_database) {
+        // without a panel nobody can repair a tunnel that does not start: stop
+        for (const auto& status : tunnels.status()) {
+            if (!status.second.error.empty())
+                return 1;
+        }
+    } else {
+        panel = std::make_unique<PanelService>(m_config, *m_database, *m_sessions, m_stats, m_radius, m_local, tunnels);
         std::string error;
         if (!panel->start(server, error)) {
             NR_LOG(LOG_ERROR, "[panel] %s", error.c_str());
@@ -124,36 +86,40 @@ int ServerApplication::run(void (*started)())
         NR_LOG(LOG_ERROR, "[server] cannot start the reactor threads");
         return 1;
     }
+    tunnels.setRunning(true);       // from now on the listeners are changed on the reactor threads
+
+    const auto shutDown = [&]() {
+        if (panel)
+            panel->stop();          // no more changes to the tunnels
+        tunnels.stop();
+        server.stop();
+        tunnels.setRunning(false);
+        m_panel = nullptr;
+    };
 
     // RADIUS runs on the reactor of the first shard (no thread of its own)
     if (m_radius) {
         std::string error;
         if (!m_radius->start(server.getShard(0), error)) {
             NR_LOG(LOG_ERROR, "[server] RADIUS: %s", error.c_str());
-            if (panel)
-                panel->stop();
-            server.stop();
+            shutDown();
             return 1;
         }
     }
 
-    NR_LOG(LOG_INFO, "[server] authentication: %s", m_authenticator->description().c_str());
-    if (!m_radius && m_config.users.empty())
-        NR_LOG(LOG_WARN, "[server] no --user given: anybody who can reach this port may open a tunnel");
-    NR_LOG(LOG_INFO, "[server] listening on %s:%u (%d threads, max %d fds)",
-           m_config.listenAddress.c_str(), m_config.listenPort, threads, maxConnections);
+    NR_LOG(LOG_INFO, "[server] ArsPandServer %s, authentication: %s", ARSPANDSERVER_VERSION, m_authenticator->description().c_str());
+    if (m_radius && m_config.radius.failOpen)
+        NR_LOG(LOG_WARN, "[server] radius-fail-open: EVERY login is accepted while the RADIUS server does not answer");
+    NR_LOG(LOG_INFO, "[server] running (%d threads, max %d fds)", threads, maxConnections);
 
-    started();
+    started(m_database);
     waitForShutdown(signals);
 
-    // the tunnels close with the server; the sessions end (and, later, report their last accounting) before the reactors are gone
+    // the tunnels close with the server; the sessions end (and report their last accounting) before the reactors are gone
     m_sessions->shutdown();
     if (m_radius)
         m_radius->stop(3000);       // gives the Stop of every session time to be acknowledged
-    if (panel)
-        panel->stop();
-    m_panel = nullptr;
-    server.stop();
+    shutDown();
     return 0;
 }
 

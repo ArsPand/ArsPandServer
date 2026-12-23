@@ -25,7 +25,7 @@ bool decodeRequest(const std::string& content, std::string& username, std::strin
 std::string deviceIdText(const std::string& deviceId)
 {
     if (deviceId.size() != DeviceIdLength)
-        return "legacy";
+        return std::string();
     static const char digits[] = "0123456789abcdef";
     std::string text;
     for (unsigned char c : deviceId) {

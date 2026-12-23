@@ -14,33 +14,42 @@ bool sameText(const std::string& a, const std::string& b)
 
 } // namespace
 
-LocalAuthenticator::LocalAuthenticator(std::vector<std::pair<std::string, std::string>> users)
+LocalAuthenticator::LocalAuthenticator(std::vector<UserAccount> users)
     : m_users(std::move(users))
 {
+}
+
+void LocalAuthenticator::setUsers(std::vector<UserAccount> users)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_users = std::move(users);
 }
 
 void LocalAuthenticator::authenticate(const Request& request, std::function<void(const Decision&)> done)
 {
     Decision decision;
-    if (m_users.empty()) {
-        decision.accepted = true;
-    } else {
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
         bool accepted = false;
-        for (const auto& user : m_users) {
-            const bool nameMatches = sameText(user.first, request.username);
-            const bool passwordMatches = sameText(user.second, request.password);
-            accepted |= nameMatches && passwordMatches;
+        for (const UserAccount& user : m_users) {
+            const bool nameMatches = sameText(user.name, request.username);
+            const bool passwordMatches = sameText(user.password, request.password);
+            accepted |= nameMatches && passwordMatches && user.enabled;
         }
         decision.accepted = accepted;
         if (!accepted)
-            decision.reason = "wrong user name or password";
+            decision.reason = m_users.empty() ? "no user is configured (and RADIUS is off)" : "wrong user name or password, or the user is disabled";
     }
-    done(decision);
+    done(decision);     // outside the lock
 }
 
 std::string LocalAuthenticator::description() const
 {
-    if (m_users.empty())
-        return "any user name and password is accepted (no --user given)";
-    return std::to_string(m_users.size()) + " local user(s)";
+    std::lock_guard<std::mutex> lock(m_mutex);
+    size_t enabled = 0;
+    for (const UserAccount& user : m_users)
+        enabled += user.enabled ? 1 : 0;
+    if (enabled == 0)
+        return "no user is enabled: every login is refused";
+    return std::to_string(enabled) + " local user(s)";
 }

@@ -5,7 +5,7 @@ One tunnel is one TCP connection (wrapped in TLS when the server entry says `"pr
 ```
 client                                         server
   |  1. handshake  (any bytes, optional)     ->  |
-  |  <-  101 Switching Protocols                 |
+  |  <-  handshake answer (any bytes)            |
   |  2. login packet (bytes 0..254)          ->  |
   |  <-  answer packet (bytes 0..254)            |      accepted, or refused and the connection is closed
   |  3. mux frames (Yamux) in both directions    |
@@ -15,31 +15,32 @@ Nothing of phase 3 is sent or interpreted before phase 2 was accepted.
 
 ## 1. Handshake
 
-The client sends the **header** of the server entry it connected with (the Base64 `header` of a config of the VPN API, sent as it is; `[random=a,b]`
-inside it is replaced by a random string of a to b letters and digits for every connection). It is **any bytes**: an HTTP-like text with CRLF or LF line
-ends, a text without any line end, a binary blob, a text with blank lines (`\r\n\r\n`) in the middle. The server does **not parse it and does not look for
-its end**. The client sends it first and waits for the answer, so whatever the first read brings is the handshake, and the server answers at once:
+The client sends the **header** of the server entry it connected with (the Base64 `header` of a config of the VPN API, sent as it is;
+`[random=a,b]` inside it is replaced by a random string of a to b letters and digits for every connection). It is **any bytes**: an
+HTTP-like text with CRLF or LF line ends, a text without any line end, a binary blob, a text with blank lines in the middle. The server
+does **not parse it and does not look for its end**, and accepts every one.
+
+The server answers at once with the **handshake answer configured for that tunnel** (any bytes, 1..8192). The default:
 
 ```
 HTTP/1.1 101 Switching Protocols
-upgrade: websocket
-Sec-WebSocket-Accept: <base64(sha1(key + 258EAFA5-E914-47DA-95CA-C5AB0DC85B11))>     only when the bytes contain "Sec-WebSocket-Key: ..." (RFC 6455)
-
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Accept: <base64(sha1(key + 258EAFA5-E914-47DA-95CA-C5AB0DC85B11))>     line left out without a "Sec-WebSocket-Key:" in the header
 ```
 
-`--ws-key KEY` is the only thing that makes the server refuse a handshake (`404`, closed): the bytes must contain that key. `--ws-accept VALUE` sends a
-fixed Accept value; `--response-header LINE` adds headers. The client treats anything but `HTTP/1.1 101` as a refusal.
+Markers in the configured answer: `[ws-accept]` (the value above; its line is removed when the header has no key) and `[random=a,b]`.
 
-If the handshake is longer than one read (a long header in several segments), the rest arrives behind the 101 and is skipped: the login packet is
-*searched* in what arrives (see 2), bytes in front of it are ignored.
+The client does not interpret the answer: the first bytes that arrive make it send its login, and it searches the login answer in what
+follows (bytes before it are skipped, at most 16 KiB). Older cores require `HTTP/1.1 101`.
 
-**No handshake:** a server entry with an empty `header` means the client sends no handshake and starts with its login packet. The server recognises it by
-what the bytes are: a valid login packet (no byte of 255, a length and checks that fit, see below) at offset 0. In that case no 101 is sent. The login
-answer is the first thing the client receives.
+If the header is longer than one read, the rest arrives behind the answer and is skipped: the login packet is *searched* in what arrives.
 
-*Limitation:* the server decides from the first bytes. A handshake shorter than 9 bytes that contains no byte of 255 cannot be told from the beginning
-of a login packet, so the server waits for more (until the handshake timeout). Use a header of at least 9 bytes (or one with a 0xFF byte). For longer
-handshakes the chance that they look like a packet is about 1 in 10^9 per connection.
+**No handshake:** with an empty `header` the client starts with its login packet. The server recognises it by what the bytes are: a
+valid login packet at offset 0. No handshake answer is sent then.
+
+*Limitation:* the server decides from the first bytes. A header shorter than 9 bytes that contains no byte of 255 cannot be told from the
+beginning of a login packet, so the server waits for more (until the handshake timeout). Use a header of at least 9 bytes.
 
 ## 2. Login (user name and password)
 
@@ -56,24 +57,23 @@ server -> client   STATUS                                     0 = accepted; any 
 ```
 
 **Device-ID.** ArsPandCore generates 8 random bytes (never all zero) every time a core is created and sends the *same* value in the login of
-**every tunnel** of that core, including reconnects of a tunnel. The server tells the tunnels of one device from those of another with it: all
-tunnels with the same user name and Device-ID are one **session** (see below). It is not a hardware id and not a secret; a new run of the app is a
-new device. A login without the 8 bytes (the first versions of the client) is accepted: all of those logins of a user form one "legacy" session.
-The content must be exactly `1 + ULEN + 1 + PLEN` bytes (legacy) or that plus 8; any other length is not a login.
+**every tunnel** of that core, including reconnects. All tunnels with the same user name and Device-ID are one **session**. It is not a
+hardware id and not a secret; a new run of the app is a new device. **A login without the 8 bytes is refused.** The content must be
+exactly `1 + ULEN + 1 + PLEN + 8` bytes.
 
 ### Sessions
 
 * One **session** per (user name, Device-ID). Its tunnels share the counters (uploaded = from the user to the Internet, downloaded = from the
   Internet to the user, UDP included, payload bytes only).
-* The authenticator (local now, RADIUS later) is asked **once when a session starts**, never once per tunnel. Tunnels of the same device that log in
+* The authenticator (local accounts or RADIUS) is asked **once when a session starts**, never once per tunnel. Tunnels of the same device that log in
   while the answer is awaited wait for the same answer (a core opens several tunnels at once); tunnels that log in later with the same password are
   accepted from the session without a question. A different password is asked again.
 * A refused user name + password is remembered for `--reject-cache` seconds (default 30) and is not asked again; one user name causes at most
   `--max-auth-per-minute` questions (default 30). Wrong passwords cannot flood the authenticator.
 * When the last tunnel of a session closes, the session stays for `--session-linger` seconds (default 60): a reconnect (screen off/on, network change)
-  continues it. After that it ends (the later RADIUS accounting sends its Stop then).
+  continues it. After that it ends (RADIUS accounting sends its Stop then).
 * The password is kept only as an HMAC-SHA256 with a per-process random key (compared in constant time), never as text.
-* Stdin command `sessions` prints the online sessions (user, Device-ID, tunnels, bytes, duration); the web panel will show them live.
+* The stdin command `sessions` prints the online sessions; the web panel shows them live.
 
 ### Auth packet format
 
@@ -106,9 +106,8 @@ produce the bytes `0001e524258bc8229e6ea366df8df4c09f82df41b0ee756fbb49aaefb2824
 * One timer covers handshake and login (`--handshake-timeout`, default 10 s); a connection that does not finish both is dropped.
 * The password is never logged. The refusal is logged with the user name and the peer address.
 
-This version of ArsPandServer decides with the **local authenticator** (`src/Authenticator.h`): without `--user` every user name and password is accepted;
-`--user NAME:PASS` (repeatable) limits it to those accounts. The **RADIUS authenticator** (libEZRadius: authentication, later accounting) will implement
-the same `Authenticator` interface; the protocol on the wire does not change.
+The server decides with the **local accounts** (enabled users of the panel, or `--user`) or, when RADIUS is on, the **RADIUS server**.
+Without accounts and without RADIUS every login is refused.
 
 Because the credentials cross the network, use `"protocol": "tls"` entries (or a CDN with TLS) whenever the path is not trusted.
 

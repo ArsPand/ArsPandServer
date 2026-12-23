@@ -1,22 +1,22 @@
 # RADIUS in ArsPandServer
 
 ArsPandServer can authenticate and account its users through any RADIUS server (MikroBase, FreeRADIUS, ...), using
-[libEZRadius](https://github.com/crazyfull/libEZRadius). Without `--radius-server` the local accounts (`--user`) are used.
+[libEZRadius](https://github.com/crazyfull/libEZRadius). With RADIUS off the local accounts are used. In the panel: page **RADIUS** (switch *Use RADIUS*, then *Save* and *Restart server*); the options below are the same settings for `--no-panel`.
 
 ```
-ArsPandServer --listen 0.0.0.0:443 --radius-server radius.example:1812 --radius-secret-file /etc/arspand/radius.secret
+ArsPandServer --no-panel --listen 0.0.0.0:443 --radius-server radius.example --radius-secret-file /etc/arspand/radius.secret
 ```
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--radius-server HOST[:PORT]` | | RADIUS server, authentication port 1812 |
+| `--radius-server HOST` | | RADIUS server |
+| `--radius-auth-port N` | 1812 | authentication port |
 | `--radius-secret S` / `--radius-secret-file F` / env `ARSPAND_RADIUS_SECRET` | | shared secret (the file or the variable keep it out of the process list) |
 | `--radius-acct-port N` | 1813 | accounting port |
 | `--radius-coa-port N` | 3799 | UDP port ArsPandServer listens on for Disconnect / CoA requests; `0` = off |
 | `--nas-identifier NAME` | ArsPandServer | NAS-Identifier / Called-Station-Id |
 | `--nas-ip IP` | none | NAS-IP-Address |
 | `--radius-timeout MS` / `--radius-retries N` | 2000 / 2 | wait per attempt / attempts per request |
-| `--radius-connections N` | 1 | UDP sockets to the RADIUS server |
 | `--acct-interim SEC` | 300 | Interim-Update period when the Access-Accept has no Acct-Interim-Interval (`0` = none) |
 | `--radius-fail-open` | off | accept logins while the RADIUS server does not answer. **Off by default: without an answer a new login is refused.** Sessions that already exist are not affected |
 
@@ -37,7 +37,7 @@ only hand work over, and all of it is asynchronous, so a slow RADIUS server neve
 ## What is sent
 
 **Access-Request:** User-Name, User-Password (PAP, protected by the secret), NAS-Identifier, NAS-IP-Address (if set), NAS-Port-Type = Virtual,
-Service-Type = Framed, Called-Station-Id = NAS-Identifier, Calling-Station-Id = the Device-ID as 16 hex digits (not sent for logins without a Device-ID).
+Service-Type = Framed, Called-Station-Id = NAS-Identifier, Calling-Station-Id = the Device-ID as 16 hex digits.
 
 **Access-Accept** may carry (all optional): `Session-Timeout` (the session is disconnected when it is over, Terminate-Cause 5) and
 `Acct-Interim-Interval`. Access-Reject (with an optional Reply-Message for the log) refuses the login. Nothing else of the reply is used.
