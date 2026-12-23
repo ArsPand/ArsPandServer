@@ -16,12 +16,18 @@
 #include <string>
 
 // Owns the netRector server and the tunnel listener of ArsPandServer.
+class PanelService;
+
 class ServerApplication {
 public:
     explicit ServerApplication(const ServerConfig& config);
 
     // Runs until SIGINT / SIGTERM. Returns the process exit code.
-    int run();
+    // |started| is called when everything listens.
+    int run(void (*started)());
+
+    // run() returned because the panel asked for a restart
+    bool restartRequested() const { return m_restartRequested; }
 
 private:
     // accept factory of the tunnel listener
@@ -41,6 +47,8 @@ private:
     std::unique_ptr<SessionManager> m_sessions;          // the sessions of the devices and the gate in front of the authenticator
     ServerStats m_stats;
     netrector::TLSContext* m_tlsContext = nullptr;      // nullptr = plain TCP
+    PanelService* m_panel = nullptr;                    // only while run() runs
+    bool m_restartRequested = false;
 };
 
 #endif // SERVERAPPLICATION_H

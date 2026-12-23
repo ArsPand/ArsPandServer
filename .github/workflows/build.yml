@@ -5,6 +5,7 @@ name: Build
 # fetches them) and publishes
 #   ArsPandServer-linux-<arch>.tar.gz
 #     bin/ArsPandServer
+#     bin/panel/            the UI of the web panel
 on:
   # Manual only: Actions -> Build -> Run workflow
   workflow_dispatch:
@@ -15,6 +16,10 @@ on:
         default: false
       libezradius_ref:
         description: "libEZRadius branch / tag / commit to build with"
+        type: string
+        default: "master"
+      rizweb_ref:
+        description: "RizWEB branch / tag / commit to build with"
         type: string
         default: "master"
       release_tag:
@@ -44,6 +49,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: zlib (gzip of the panel files)
+        if: matrix.name == 'linux-x86_64'
+        run: dpkg -s zlib1g-dev >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y zlib1g-dev)
+
       - name: Cross toolchain (arm64)
         if: matrix.name == 'linux-arm64'
         run: |
@@ -54,10 +63,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .deps
-          key: deps-${{ hashFiles('cmake/ArsPandServerDependencies.cmake') }}-${{ inputs.libezradius_ref || 'master' }}
+          key: deps-${{ hashFiles('cmake/ArsPandServerDependencies.cmake') }}-${{ inputs.libezradius_ref || 'master' }}-${{ inputs.rizweb_ref || 'master' }}
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DARSPANDSERVER_BUILD_TESTS=ON -DARSPANDSERVER_LIBEZRADIUS_REF=${{ inputs.libezradius_ref || 'master' }} ${{ matrix.configure }}
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DARSPANDSERVER_BUILD_TESTS=ON -DARSPANDSERVER_LIBEZRADIUS_REF=${{ inputs.libezradius_ref || 'master' }} -DARSPANDSERVER_RIZWEB_REF=${{ inputs.rizweb_ref || 'master' }} ${{ matrix.configure }}
 
       - name: Build
         run: cmake --build build --parallel 4
@@ -75,6 +84,7 @@ jobs:
         run: |
           mkdir -p dist/ArsPandServer-${{ matrix.name }}/bin
           cp build/ArsPandServer dist/ArsPandServer-${{ matrix.name }}/bin/
+          cp -r panel dist/ArsPandServer-${{ matrix.name }}/bin/
           cp README.md dist/ArsPandServer-${{ matrix.name }}/ 2>/dev/null || true
           cd dist && tar czf ArsPandServer-${{ matrix.name }}.tar.gz ArsPandServer-${{ matrix.name }}
 

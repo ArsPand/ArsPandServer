@@ -1,5 +1,6 @@
 #include "ServerApplication.h"
 
+#include "PanelService.h"
 #include "ServerTunnel.h"
 #include "blockControlSignals.h"
 #include "raiseFileDescriptorLimit.h"
@@ -77,7 +78,7 @@ TLSContext* ServerApplication::createTlsContext()
     return context;
 }
 
-int ServerApplication::run()
+int ServerApplication::run(void (*started)())
 {
     // Must happen before the reactor threads exist so that they inherit the signal mask.
     sigset_t signals = blockControlSignals();
@@ -98,12 +99,25 @@ int ServerApplication::run()
         m_tlsContext = tlsContext.get();
     }
 
+    // Declared before the server too: the connections of the panel refer to it.
+    std::unique_ptr<PanelService> panel;
+
     Server server(maxConnections, threads);
     server.setUseGarbageCollector(false);
 
     if (!server.AddNewListener(m_config.listenPort, m_config.listenAddress.c_str(), &ServerApplication::createTunnel, this)) {
         NR_LOG(LOG_ERROR, "[server] cannot listen on %s:%u", m_config.listenAddress.c_str(), m_config.listenPort);
         return 1;
+    }
+
+    if (m_config.panelPort != 0) {
+        panel = std::make_unique<PanelService>(m_config, *m_sessions, m_stats, m_radius, m_authenticator->description());
+        std::string error;
+        if (!panel->start(server, error)) {
+            NR_LOG(LOG_ERROR, "[panel] %s", error.c_str());
+            return 1;
+        }
+        m_panel = panel.get();
     }
 
     if (!server.start()) {
@@ -116,6 +130,8 @@ int ServerApplication::run()
         std::string error;
         if (!m_radius->start(server.getShard(0), error)) {
             NR_LOG(LOG_ERROR, "[server] RADIUS: %s", error.c_str());
+            if (panel)
+                panel->stop();
             server.stop();
             return 1;
         }
@@ -127,12 +143,16 @@ int ServerApplication::run()
     NR_LOG(LOG_INFO, "[server] listening on %s:%u (%d threads, max %d fds)",
            m_config.listenAddress.c_str(), m_config.listenPort, threads, maxConnections);
 
+    started();
     waitForShutdown(signals);
 
     // the tunnels close with the server; the sessions end (and, later, report their last accounting) before the reactors are gone
     m_sessions->shutdown();
     if (m_radius)
         m_radius->stop(3000);       // gives the Stop of every session time to be acknowledged
+    if (panel)
+        panel->stop();
+    m_panel = nullptr;
     server.stop();
     return 0;
 }
@@ -160,6 +180,13 @@ void ServerApplication::waitForShutdown(const sigset_t& signals)
         pollfd descriptors[2] = { { signalFd, POLLIN, 0 }, { STDIN_FILENO, POLLIN, 0 } };
         const int ready = poll(descriptors, stdinOpen ? 2 : 1, 1000);
         m_sessions->sweep();        // once a second: sessions whose linger time is over end here
+        if (m_panel) {
+            m_panel->tick();        // the live list of the panel
+            if (m_panel->restartRequested()) {
+                m_restartRequested = true;
+                break;
+            }
+        }
         if (ready <= 0)
             continue;
 

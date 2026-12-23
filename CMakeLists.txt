@@ -41,6 +41,9 @@ add_executable(ArsPandServer
     src/Authenticator.cpp
     src/SessionManager.cpp
     src/RadiusService.cpp
+    src/ConfigOptions.cpp
+    src/panel/PanelService.cpp
+    src/panel/PasswordHash.cpp
     src/ServerApplication.cpp
     src/ServerCommandLine.cpp
     src/ServerStats.cpp
@@ -57,14 +60,19 @@ add_executable(ArsPandServer
     src/raiseFileDescriptorLimit.cpp
     src/blockControlSignals.cpp
 )
-target_include_directories(ArsPandServer PRIVATE src)
-target_link_libraries(ArsPandServer PRIVATE EZRadius netRector)
+target_include_directories(ArsPandServer PRIVATE src src/panel)
+target_link_libraries(ArsPandServer PRIVATE RizWEB EZRadius netRector)
 target_compile_options(ArsPandServer PRIVATE -Wall -Wextra)
 if(ARSPANDSERVER_STATIC)
     target_link_options(ArsPandServer PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
+# the UI of the web panel is served from the "panel" directory next to the executable
+add_custom_command(TARGET ArsPandServer POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/panel" "$<TARGET_FILE_DIR:ArsPandServer>/panel")
+
 install(TARGETS ArsPandServer RUNTIME DESTINATION bin)
+install(DIRECTORY panel DESTINATION bin)
 
 if(ARSPANDSERVER_BUILD_TESTS)
     enable_testing()
@@ -79,5 +87,6 @@ if(ARSPANDSERVER_BUILD_TESTS)
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_FOUND AND NOT CMAKE_CROSSCOMPILING)
         add_test(NAME server COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/serverTest.py" "$<TARGET_FILE:ArsPandServer>")
+        add_test(NAME panel COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/panelTest.py" "$<TARGET_FILE:ArsPandServer>")
     endif()
 endif()

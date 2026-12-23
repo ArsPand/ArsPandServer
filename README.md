@@ -20,16 +20,31 @@ This repository started as `example/mux-tunnelServer` of netRector (imported unc
 
 Details and byte layouts: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
+## Web panel
+
+```sh
+ArsPandServer --panel                     # http://127.0.0.1:8090/  (from another machine: ssh -L 8090:127.0.0.1:8090 server)
+```
+
+Live list of the online users (user name, Device-ID, tunnels, traffic) over a WebSocket, disconnect, statistics, and every setting of
+the server. Vue with the look of MikroBase, served by [RizWEB](https://github.com/crazyfull/RizWEB) on the reactors of the server.
+On the first start a password for `admin` is generated into `arspandserver.conf.panel-password`. Details: [docs/PANEL.md](docs/PANEL.md).
+
+## Settings file
+
+`--config FILE` (default `arspandserver.conf` next to the executable): one `key = value` per line, the keys are the option names
+without `--`. The command line wins over the file.
+
 ## Build (static)
 
 ```sh
 cmake -S . -B build
 cmake --build build -j
-# -> build/ArsPandServer (fully static executable)
+# -> build/ArsPandServer (fully static executable) and build/panel/ (the UI of the web panel; keep them together)
 ```
 
 netRector and BoringSSL are taken from `-DARSPANDSERVER_NETRECTOR_DIR=` / `-DARSPANDSERVER_BORINGSSL_DIR=`, else from the sibling
-directories `../netRector` / `../boringssl`, else fetched from GitHub into `.deps/`. `-DARSPANDSERVER_STATIC=OFF` links dynamically
+directories `../netRector` / `../boringssl`, else fetched from GitHub into `.deps/` (the same goes for libEZRadius and RizWEB). `-DARSPANDSERVER_STATIC=OFF` links dynamically
 (sanitizer builds). arm64 cross build (Debian / Ubuntu): `-DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/linux-aarch64.cmake`
 (needs `clang lld gcc-aarch64-linux-gnu g++-aarch64-linux-gnu`).
 
