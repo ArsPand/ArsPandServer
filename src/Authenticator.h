@@ -1,7 +1,10 @@
 #ifndef AUTHENTICATOR_H
 #define AUTHENTICATOR_H
 
+#include "ServerConfig.h"
+
 #include <functional>
+#include <mutex>
 #include <string>
 #include <cstdint>
 #include <utility>
@@ -19,7 +22,7 @@ public:
         std::string username;
         std::string password;
         std::string peer;           // "ip:port" of the client / CDN (of the tunnel that asked)
-        std::string deviceId;       // the 8 bytes of the Device-ID, empty for a client of the first versions
+        std::string deviceId;       // the 8 bytes of the Device-ID
         std::string deviceText;     // Authentication::deviceIdText(deviceId)
     };
 
@@ -39,17 +42,20 @@ public:
     virtual std::string description() const = 0;
 };
 
-// The authenticator of this version: with no --user given every user name and password is accepted; with --user NAME:PASS
-// (repeatable) only those pairs are. It answers at once.
+// The accounts of the Users page (or --user), used when RADIUS is off. With no enabled account every login is refused. It answers
+// at once; setUsers() replaces the accounts at any time (any thread).
 class LocalAuthenticator : public Authenticator {
 public:
-    explicit LocalAuthenticator(std::vector<std::pair<std::string, std::string>> users);
+    explicit LocalAuthenticator(std::vector<UserAccount> users);
+
+    void setUsers(std::vector<UserAccount> users);
 
     void authenticate(const Request& request, std::function<void(const Decision&)> done) override;
     std::string description() const override;
 
 private:
-    std::vector<std::pair<std::string, std::string>> m_users;
+    mutable std::mutex m_mutex;
+    std::vector<UserAccount> m_users;
 };
 
 #endif // AUTHENTICATOR_H

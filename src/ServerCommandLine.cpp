@@ -1,12 +1,13 @@
 #include "ServerCommandLine.h"
 
 #include "ConfigOptions.h"
+#include "HandshakeResponse.h"
+#include "splitHostPort.h"
 
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <fstream>
-#include <string>
+#include <sstream>
 #include <unistd.h>
 
 namespace {
@@ -22,42 +23,66 @@ std::string executableDirectory()
     return text.substr(0, text.find_last_of('/'));
 }
 
+bool readFirstLine(const std::string& path, std::string& line)
+{
+    std::ifstream file(path);
+    if (!file || !std::getline(file, line))
+        return false;
+    while (!line.empty() && line.back() == '\r')
+        line.pop_back();
+    return !line.empty();
+}
+
 } // namespace
 
-// The settings come from the defaults, then the settings file, then the command line (which wins).
-CommandLineOutcome ServerCommandLine::parse(int argc, char** argv, ServerConfig& config)
+namespace ServerCommandLine {
+
+CommandLineOutcome parse(int argc, char** argv, Arguments& arguments, ServerConfig& config)
 {
     const auto fail = [](const std::string& message) {
         std::fprintf(stderr, "%s\n", message.c_str());
         return CommandLineOutcome::Invalid;
     };
 
-    ConfigOptions::Entries commandLine;
+    ConfigOptions::Entries settings;            // of --no-panel
+    TunnelConfig tunnel;
+    std::string tunnelOption;                   // an option that only --no-panel has, for the error message
+
     for (int i = 1; i < argc; i++) {
         const std::string option = argv[i];
         if (option == "-h" || option == "--help") {
             printUsage(argv[0]);
             return CommandLineOutcome::ShowedHelp;
         }
+        if (option == "--version") {
+            std::printf("ArsPandServer %s\n", ARSPANDSERVER_VERSION);
+            return CommandLineOutcome::ShowedHelp;
+        }
         // switches without a value
         if (option == "-v" || option == "--verbose") {
-            commandLine.emplace_back("verbose", "true");
+            arguments.verbose = true;
             continue;
         }
-        if (option == "--tls" || option == "--udp" || option == "--allow-private" || option == "--radius-fail-open") {
-            commandLine.emplace_back(option.substr(2), "true");
+        if (option == "--no-panel") {
+            arguments.noPanel = true;
             continue;
         }
-        if (option == "--udp-allow-private") {      // the old name
-            commandLine.emplace_back("allow-private", "true");
+        if (option == "--panel-info") {
+            arguments.panelInfo = true;
             continue;
         }
-        if (option == "--no-udp") {
-            commandLine.emplace_back("udp", "false");
+        if (option == "--panel-reset") {
+            arguments.panelReset = true;
             continue;
         }
-        if (option == "--panel" && (i + 1 >= argc || argv[i + 1][0] == '-')) {
-            commandLine.emplace_back("panel", std::string(DefaultServerConfig::PanelAddress) + ":" + std::to_string(DefaultServerConfig::PanelPort));
+        if (option == "--tls") {
+            tunnel.tls = true;
+            tunnelOption = option;
+            continue;
+        }
+        if (option == "--udp" || option == "--allow-private" || option == "--radius-fail-open" || option == "--no-udp") {
+            settings.emplace_back(option == "--no-udp" ? "udp" : option.substr(2), option == "--no-udp" ? "false" : "true");
+            tunnelOption = option;
             continue;
         }
 
@@ -66,117 +91,119 @@ CommandLineOutcome ServerCommandLine::parse(int argc, char** argv, ServerConfig&
             return fail("missing value for " + option);
         const std::string value = argv[++i];
 
-        if (option == "--config") {
-            config.configFile = value;
-        } else if (option == "--panel-password") {
-            config.panelPassword = value;
-        } else if (option == "--radius-secret-file") {
-            std::ifstream file(value);
-            std::string line;
-            if (!file || !std::getline(file, line) || line.empty())
-                return fail("cannot read the RADIUS secret from " + value);
-            while (!line.empty() && line.back() == '\r')
-                line.pop_back();
-            commandLine.emplace_back("radius-secret", line);
-        } else if (option.rfind("--", 0) == 0 && ConfigOptions::find(option.substr(2))) {
-            commandLine.emplace_back(option.substr(2), value);
+        if (option == "--db") {
+            arguments.database = value;
+        } else if (option == "--panel-user" || option == "--panel-password" || option == "--panel-address" || option == "--panel-port"
+                   || option == "--panel-path") {
+            arguments.panelSettings.emplace_back(option.substr(2), value);
         } else {
-            std::fprintf(stderr, "unknown option: %s\n", option.c_str());
-            printUsage(argv[0]);
-            return CommandLineOutcome::Invalid;
+            tunnelOption = option;
+            if (option == "--listen") {
+                if (!splitHostPort(value, tunnel.address, tunnel.port))
+                    return fail("--listen: expected IP:PORT");
+            } else if (option == "--tls-cert") {
+                tunnel.certFile = value;
+                tunnel.tls = true;
+            } else if (option == "--tls-key") {
+                tunnel.keyFile = value;
+                tunnel.tls = true;
+            } else if (option == "--response") {
+                std::string why;
+                if (!HandshakeResponse::fromText(value, tunnel.response, why))
+                    return fail("--response: " + why);
+            } else if (option == "--response-file") {
+                std::ifstream file(value, std::ios::binary);
+                std::ostringstream bytes;
+                if (!file || !(bytes << file.rdbuf()))
+                    return fail("cannot read " + value);
+                tunnel.response = bytes.str();
+            } else if (option == "--user") {
+                const size_t colon = value.find(':');
+                const std::string name = value.substr(0, colon);
+                const std::string password = colon == std::string::npos ? std::string() : value.substr(colon + 1);
+                std::string why;
+                if (!ConfigOptions::validateUser(name, password, why))
+                    return fail("--user NAME:PASSWORD: " + why);
+                config.users.push_back({ name, password, true });
+            } else if (option == "--radius-server") {
+                settings.emplace_back("radius-server", value);
+                settings.emplace_back("radius-enabled", "true");
+            } else if (option == "--radius-secret-file") {
+                std::string secret;
+                if (!readFirstLine(value, secret))
+                    return fail("cannot read the RADIUS secret from " + value);
+                settings.emplace_back("radius-secret", secret);
+            } else {
+                const ConfigOptions::Option* known = option.rfind("--", 0) == 0 ? ConfigOptions::find(option.substr(2)) : nullptr;
+                if (!known || std::string(known->page) == "panel") {
+                    std::fprintf(stderr, "unknown option: %s\n", option.c_str());
+                    printUsage(argv[0]);
+                    return CommandLineOutcome::Invalid;
+                }
+                settings.emplace_back(option.substr(2), value);
+            }
         }
     }
 
-    if (config.configFile.empty())
-        config.configFile = executableDirectory() + "/arspandserver.conf";
+    if (arguments.database.empty())
+        arguments.database = executableDirectory() + "/arspandserver.db";
+
+    if (!arguments.noPanel) {
+        if (!tunnelOption.empty() || !config.users.empty())
+            return fail(tunnelOption + (tunnelOption.empty() ? "--user" : "")
+                        + ": with the web panel the server is configured in the panel. Use --no-panel to configure it on the command line.");
+        return CommandLineOutcome::Run;
+    }
+    if (!arguments.panelSettings.empty() || arguments.panelInfo || arguments.panelReset)
+        return fail("--no-panel cannot be used with the --panel-... options");
 
     std::string error;
-    ConfigOptions::Entries file;
-    if (!ConfigOptions::readFile(config.configFile, file, error) || !ConfigOptions::applyEntries(file, config, error))
-        return fail(error);
-
-    for (const auto& entry : commandLine) {
-        // a list on the command line replaces the list of the file
-        if (config.lockedKeys.insert(entry.first).second)
-            ConfigOptions::clearList(entry.first, config);
-    }
-    if (!ConfigOptions::applyEntries(commandLine, config, error))
+    if (!ConfigOptions::applyEntries(settings, config, error))
         return fail("--" + error);
-
     if (config.radius.secret.empty()) {
         if (const char* fromEnvironment = std::getenv("ARSPAND_RADIUS_SECRET"))
             config.radius.secret = fromEnvironment;
     }
-    if (config.panelPassword.empty()) {
-        if (const char* fromEnvironment = std::getenv("ARSPAND_PANEL_PASSWORD"))
-            config.panelPassword = fromEnvironment;
-    }
-    if (!ConfigOptions::validate(config, error))
+    if (arguments.verbose)
+        config.verbose = true;
+    config.tunnels = { tunnel };
+    if (!ConfigOptions::validate(config, error) || !ConfigOptions::validateTunnel(config, tunnel, error))
         return fail(error);
-
     return CommandLineOutcome::Run;
 }
 
-void ServerCommandLine::printUsage(const char* program)
+void printUsage(const char* program)
 {
     std::fprintf(stderr,
-        "usage: %s [options]\n"
+        "ArsPandServer %s\n"
+        "usage: %s [--db FILE] [-v]                 run with the web panel (everything is configured there)\n"
+        "       %s --no-panel [options]             run without the panel, configured by these options\n"
         "\n"
-        "Accepts tunnels from ArsPandCore: handshake (any), authentication (user name + password), then mux streams\n"
-        "that carry SOCKS5 requests, which it performs.\n"
+        "web panel (default http://SERVER:%u/ , first account %s / %s):\n"
+        "  --db FILE                 database with all settings (default: arspandserver.db next to the executable)\n"
+        "  --panel-info              print the address, user name and password of the panel, then exit\n"
+        "  --panel-reset             panel back to the first start (port %u, path /, no HTTPS, %s / %s), then exit\n"
+        "  --panel-user NAME, --panel-password P, --panel-address IP, --panel-port N, --panel-path /PATH/\n"
+        "                            change these, then exit (restart a running server for address, port and path)\n"
+        "  --version, -h, --help, -v (debug log)\n"
         "\n"
-        "options (defaults come from DefaultServerConfig.h):\n"
-        "  --config FILE             settings file, \"key = value\" lines with the names of these options\n"
-        "                            (default: arspandserver.conf next to the executable; the command line wins)\n"
-        "  --panel [IP:PORT]         web panel (default 127.0.0.1:8090 when no address is given)\n"
-        "  --panel-password P        password of the panel (prefer ARSPAND_PANEL_PASSWORD); --panel-admin NAME (admin)\n"
-        "  --panel-tls-cert FILE     serve the panel with HTTPS; with --panel-tls-key FILE\n"
-        "  --panel-root DIR          the UI files of the panel (default: panel/ next to the executable)\n"
-        "  --listen IP:PORT          tunnel listener (default %s:%u)\n"
-        "  --tls                     accept TLS (HTTPS) on the listener\n"
-        "  --tls-cert FILE           certificate chain (PEM); with --tls-key. If both are omitted a\n"
-        "  --tls-key FILE            self-signed certificate is generated at start-up\n"
-        "  --tls-name NAME           common name of the generated certificate (default %s)\n"
-        "  --radius-server HOST[:PORT]   authenticate and account through this RADIUS server (auth port %u). The\n"
-        "                            server asks once per device session, not once per tunnel. Without it the\n"
-        "                            local accounts (--user) are used\n"
-        "  --radius-secret S         shared secret (visible in the process list: prefer --radius-secret-file FILE,\n"
-        "                            or the environment variable ARSPAND_RADIUS_SECRET)\n"
-        "  --radius-acct-port N      accounting port (default 1813)\n"
-        "  --radius-coa-port N       UDP port for Disconnect / CoA requests from the RADIUS server, 0 = off (default 3799)\n"
-        "  --nas-identifier NAME     NAS-Identifier (default ArsPandServer);  --nas-ip IP  NAS-IP-Address\n"
-        "  --radius-timeout MS       wait per attempt (default 2000);  --radius-retries N  attempts per request (default 2)\n"
-        "  --radius-connections N    UDP sockets to the RADIUS server (default 1)\n"
-        "  --acct-interim SEC        Interim-Update period when the Access-Accept has no Acct-Interim-Interval (default 300, 0 = none)\n"
-        "  --radius-fail-open        accept logins while the RADIUS server does not answer (default: refuse them)\n"
-        "  --user NAME:PASS          an account that may open a tunnel (repeatable); without it ANY user name and\n"
-        "                            password is accepted (until RADIUS authentication is added)\n"
-        "  --ws-key KEY              only accept handshakes with this Sec-WebSocket-Key (default: any handshake)\n"
-        "  --ws-accept VALUE         fixed Sec-WebSocket-Accept of the 101 response (default: computed from the request's key)\n"
-        "  --response-header LINE    extra header of the 101 response, e.g. \"Connection: Upgrade\" (repeatable)\n"
-        "  --keepalive SEC           mux ping interval, 0 = off (default %u)\n"
-        "  --handshake-timeout SEC   time allowed for handshake + authentication (default %u)\n"
-        "  --session-linger SEC      a device session without tunnels is kept SEC seconds (default %u)\n"
-        "  --reject-cache SEC        a refused user/password is not asked again for SEC seconds (default %u)\n"
-        "  --max-auth-per-minute N   questions to the authenticator per user name per minute, 0 = no limit (default %u)\n"
-        "  --max-streams N           concurrent streams per tunnel (default %zu)\n"
-        "  --allow-private           allow TCP and UDP to loopback/private/link-local/multicast addresses\n"
-                                  "                            (default: refused, except the local DNS 127.0.0.1:53 / [::1]:53)\n"
-        "  --no-udp                  refuse UDP-over-TCP streams (default: accepted)\n"
-        "  --udp-idle SEC            close a UDP stream after SEC without datagrams, 0 = never (default %u)\n"
-        "  --udp-max-streams N       concurrent UDP streams per tunnel (default %zu)\n"
-        "  --udp-max-datagram BYTES  largest relayed datagram (default %zu)\n"
-        
-        "  --threads N               reactor threads, 0 = one per CPU core (default %d)\n"
-        "  -v, --verbose             debug logging\n"
-        "  -h, --help                this text\n",
-        program,
-        DefaultServerConfig::ListenAddress, DefaultServerConfig::ListenPort,
-        DefaultServerConfig::TlsCommonName,
-        1812u,
-        DefaultServerConfig::KeepAliveSeconds, DefaultServerConfig::HandshakeTimeoutSeconds,
-        DefaultServerConfig::SessionLingerSeconds, DefaultServerConfig::RejectCacheSeconds, DefaultServerConfig::MaxAuthPerUserPerMinute,
-        DefaultServerConfig::MaxStreamsPerTunnel,
-        DefaultServerConfig::UdpIdleSeconds, DefaultServerConfig::UdpMaxStreamsPerTunnel, DefaultServerConfig::UdpMaxDatagram,
-        DefaultServerConfig::Threads);
+        "options of --no-panel:\n"
+        "  --listen IP:PORT          the tunnel listener (default %s:%u)\n"
+        "  --tls                     accept TLS on it;  --tls-cert FILE --tls-key FILE (without them: self-signed)\n"
+        "  --tls-name NAME           name of the self-signed certificate (default %s)\n"
+        "  --response TEXT           the answer to the handshake: [crlf], \\xHH, [ws-accept], [random=a,b]\n"
+        "  --response-file FILE      the same from a file, byte for byte\n"
+        "  --user NAME:PASS          an account (repeatable). Without any account and without RADIUS every login is refused\n"
+        "  --radius-server HOST      use RADIUS;  --radius-secret S | --radius-secret-file FILE | ARSPAND_RADIUS_SECRET\n"
+        "  --radius-auth-port N (1812)  --radius-acct-port N (1813)  --radius-coa-port N (3799, 0 = off)\n"
+        "  --nas-identifier NAME  --nas-ip IP  --radius-timeout MS  --radius-retries N  --acct-interim SEC  --radius-fail-open\n"
+        "  --handshake-timeout SEC  --session-linger SEC  --reject-cache SEC  --max-auth-per-minute N\n"
+        "  --keepalive SEC  --max-streams N  --allow-private  --no-udp  --udp-idle SEC  --udp-max-streams N\n"
+        "  --udp-max-datagram BYTES  --threads N\n",
+        ARSPANDSERVER_VERSION, program, program,
+        DefaultServerConfig::PanelPort, DefaultServerConfig::PanelUser, DefaultServerConfig::PanelPassword,
+        DefaultServerConfig::PanelPort, DefaultServerConfig::PanelUser, DefaultServerConfig::PanelPassword,
+        DefaultServerConfig::ListenAddress, DefaultServerConfig::ListenPort, DefaultServerConfig::TlsCommonName);
 }
+
+} // namespace ServerCommandLine

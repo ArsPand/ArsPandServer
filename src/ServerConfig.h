@@ -7,27 +7,36 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <set>
-#include <utility>
 #include <vector>
 
-// Run-time configuration of ArsPandServer. Every field starts with its static default.
+// One tunnel listener of the server: where ArsPandCore connects, and what the server answers to its handshake.
+struct TunnelConfig {
+    int64_t id = 0;                                     // of the database; 0 = not stored yet
+    std::string name = "Main";
+    bool enabled = true;
+    std::string address = DefaultServerConfig::ListenAddress;
+    uint16_t port = DefaultServerConfig::ListenPort;
+    bool tls = DefaultServerConfig::UseTls;
+    std::string certFile;                               // PEM; both empty with tls = a self-signed certificate in memory
+    std::string keyFile;
+    std::string response = DefaultServerConfig::HandshakeResponse;     // any bytes, with the markers of HandshakeResponse.h
+};
+
+// A local account of a user (used when RADIUS is off).
+struct UserAccount {
+    std::string name;
+    std::string password;
+    bool enabled = true;
+};
+
+// Run-time configuration of ArsPandServer. Every field starts with its static default. With the web panel it comes from the
+// database, with --no-panel from the command line.
 struct ServerConfig {
-    std::string listenAddress = DefaultServerConfig::ListenAddress;
-    uint16_t listenPort = DefaultServerConfig::ListenPort;
+    std::vector<TunnelConfig> tunnels;
+    std::vector<UserAccount> users;
 
-    std::string webSocketKey = DefaultServerConfig::WebSocketKey;
-    std::string webSocketAccept = DefaultServerConfig::WebSocketAccept;
-    std::vector<std::string> responseHeaders;   // extra "Name: value" lines of the 101 response
+    RadiusOptions radius;
 
-    // --user NAME:PASS (repeatable): the accounts that may open a tunnel. None = every user name and password is accepted.
-    std::vector<std::pair<std::string, std::string>> users;
-
-    RadiusOptions radius;                       // radius.host empty = no RADIUS
-
-    bool useTls = DefaultServerConfig::UseTls;
-    std::string tlsCertFile = DefaultServerConfig::TlsCertFile;
-    std::string tlsKeyFile = DefaultServerConfig::TlsKeyFile;
     std::string tlsCommonName = DefaultServerConfig::TlsCommonName;
 
     uint32_t keepAliveSeconds = DefaultServerConfig::KeepAliveSeconds;
@@ -44,19 +53,13 @@ struct ServerConfig {
     int threads = DefaultServerConfig::Threads;
     bool verbose = false;
 
-    // the web panel; panelPort 0 = no panel
+    // the web panel (not used with --no-panel)
     std::string panelAddress = DefaultServerConfig::PanelAddress;
-    uint16_t panelPort = 0;
-    std::string panelTlsCert;                   // HTTPS with both given
+    uint16_t panelPort = DefaultServerConfig::PanelPort;
+    std::string panelPath = "/";                        // the panel answers only below this path
+    bool panelTls = false;
+    std::string panelTlsCert;
     std::string panelTlsKey;
-    std::string panelRoot;                      // the UI files, empty = <directory of the executable>/panel
-    std::string panelAdmin = DefaultServerConfig::PanelAdmin;
-    std::string panelPasswordHash;              // "pbkdf2$iterations$salt$hash" (PasswordHash.h)
-    std::string panelPassword;                  // command line / environment only, never written to the file
-
-    // the settings file (--config) and the keys that the command line overrides: the panel cannot change those
-    std::string configFile;
-    std::set<std::string> lockedKeys;
 };
 
 #endif // SERVERCONFIG_H

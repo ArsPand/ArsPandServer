@@ -12,18 +12,17 @@ namespace DefaultServerConfig {
 constexpr const char* ListenAddress = "0.0.0.0";
 constexpr uint16_t ListenPort = 8080;
 
-// Handshake. Every text that ends with a blank line is accepted (ArsPandCore sends the header it got from the VPN server).
-// Required Sec-WebSocket-Key (empty = accept any request).
-constexpr const char* WebSocketKey = "";
-// Sec-WebSocket-Accept of the 101 response (empty = computed from the request's key, RFC 6455; none when it has no key).
-constexpr const char* WebSocketAccept = "";
+// What a tunnel answers to the handshake of a client until it is changed: a websocket "101". [ws-accept] becomes the
+// Sec-WebSocket-Accept of the client's Sec-WebSocket-Key (the line is left out when the client sent none).
+constexpr const char* HandshakeResponse = "HTTP/1.1 101 Switching Protocols\r\n"
+                                          "Upgrade: websocket\r\n"
+                                          "Connection: Upgrade\r\n"
+                                          "Sec-WebSocket-Accept: [ws-accept]\r\n"
+                                          "\r\n";
+constexpr size_t MaxHandshakeResponseBytes = 8192;     // the client searches at most 16 KiB for the answer to its login
 
 // TLS (HTTPS) on the tunnel listener. The handshake request is read inside the TLS session.
 constexpr bool UseTls = false;
-// Certificate chain and private key (PEM). When both are empty a self-signed certificate is
-// generated at start-up (nothing is written to disk).
-constexpr const char* TlsCertFile = "";
-constexpr const char* TlsKeyFile = "";
 // Name of the generated self-signed certificate.
 constexpr const char* TlsCommonName = "mojz.ir";
 
@@ -52,10 +51,11 @@ constexpr size_t UdpMaxDatagram = 8192;
 // Reactor threads. 0 = one per CPU core.
 constexpr int Threads = 0;
 
-// Web panel. Off unless "panel" is given; "panel" without an address listens on the loopback only.
-constexpr const char* PanelAddress = "127.0.0.1";
-constexpr uint16_t PanelPort = 8090;
-constexpr const char* PanelAdmin = "admin";
+// Web panel. On unless --no-panel. The first start makes the account admin / admin: change it in the panel.
+constexpr const char* PanelAddress = "0.0.0.0";
+constexpr uint16_t PanelPort = 6161;
+constexpr const char* PanelUser = "admin";
+constexpr const char* PanelPassword = "admin";
 constexpr uint32_t PanelSessionSeconds = 8 * 3600;
 
 } // namespace DefaultServerConfig

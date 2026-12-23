@@ -1,6 +1,6 @@
 import { computed } from '../../res/vue.esm-browser.prod.js'
 import PageHeader from '../components/ui/PageHeader.js'
-import { live } from '../store.js'
+import { auth, live } from '../store.js'
 import { formatBytes, formatDuration } from '../utils/format.js'
 
 export default {
@@ -14,7 +14,7 @@ export default {
     const summary = computed(() => o.value && [
       { label: 'Online users', value: number(o.value.users) },
       { label: 'Sessions', value: number(live.sessions.length) },
-      { label: 'Tunnels', value: number(o.value.tunnels) },
+      { label: 'Connections', value: number(o.value.tunnels) },
       { label: 'Download', value: formatBytes(sum('download')) },
       { label: 'Upload', value: formatBytes(sum('upload')) },
     ])
@@ -24,10 +24,10 @@ export default {
       const list = [
         { title: 'Server', icon: 'fa-server', rows: [
           ['Uptime', formatDuration(o.value.uptime)],
-          ['Authentication', o.value.authentication],
-          ['Tunnels accepted', number(o.value.totalTunnels)],
-          ['Handshakes rejected', number(o.value.rejectedHandshakes)],
+          ['Version', auth.user?.version],
+          ['Connections accepted', number(o.value.totalTunnels)],
           ['Logins refused', number(o.value.refusedLogins)],
+          ['RADIUS', o.value.radius ? 'on' : 'off'],
         ] },
         { title: 'Traffic', icon: 'fa-exchange', rows: [
           ['Open streams', `${number(o.value.streams)} (${number(o.value.totalStreams)} total)`],
@@ -66,14 +66,12 @@ export default {
         </div>
       </div>
       <div class="row g-3">
-        <div v-for="g in groups" :key="g.title" class="col-12 col-lg">
+        <div v-for="g in groups" :key="g.title" class="col-12 col-md-6 col-xxl-4">
           <div class="card h-100"><div class="card-body">
-            <h5 class="mb-3"><i class="fa me-2 text-warning" :class="g.icon"></i>{{ g.title }}</h5>
-            <table class="table table-borderless mb-0">
-              <tbody>
-                <tr v-for="row in g.rows" :key="row[0]"><td class="text-muted ps-0">{{ row[0] }}</td><td class="text-end pe-0 text-wrap">{{ row[1] }}</td></tr>
-              </tbody>
-            </table>
+            <h5 class="section-title"><i class="fa me-2 text-warning" :class="g.icon"></i>{{ g.title }}</h5>
+            <ul class="stat-list">
+              <li v-for="row in g.rows" :key="row[0]"><span>{{ row[0] }}</span><span>{{ row[1] }}</span></li>
+            </ul>
           </div></div>
         </div>
       </div>

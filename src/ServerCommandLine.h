@@ -4,11 +4,26 @@
 #include "CommandLineOutcome.h"
 #include "ServerConfig.h"
 
-// Command line options of ArsPandServer; they override the static defaults.
-class ServerCommandLine {
-public:
-    static CommandLineOutcome parse(int argc, char** argv, ServerConfig& config);
-    static void printUsage(const char* program);
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace ServerCommandLine {
+
+struct Arguments {
+    std::string database;                   // --db, default: arspandserver.db next to the executable
+    bool noPanel = false;                   // --no-panel: the configuration comes from the command line
+    bool panelInfo = false;                 // --panel-info: print address, user and password of the panel
+    bool panelReset = false;                // --panel-reset: the panel as on the first start
+    bool verbose = false;
+    // --panel-user / --panel-password / --panel-address / --panel-port / --panel-path: stored in the database
+    std::vector<std::pair<std::string, std::string>> panelSettings;
 };
+
+// |config| is filled with --no-panel only.
+CommandLineOutcome parse(int argc, char** argv, Arguments& arguments, ServerConfig& config);
+void printUsage(const char* program);
+
+} // namespace ServerCommandLine
 
 #endif // SERVERCOMMANDLINE_H

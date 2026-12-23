@@ -20,7 +20,6 @@ public:
     std::shared_ptr<TunnelStats> addTunnel(const std::string& peer, const std::string& username);
     void removeTunnel(const std::shared_ptr<TunnelStats>& tunnel);
 
-    void handshakeRejected() { m_rejectedHandshakes++; }
     void authRefused() { m_refusedAuth++; }
 
     void channelOpened(TunnelStats& tunnel);
@@ -36,7 +35,7 @@ public:
     void udpDropped() { m_udpDropped++; }
 
     struct Snapshot {
-        uint64_t tunnels = 0, totalTunnels = 0, rejectedHandshakes = 0, refusedAuth = 0;
+        uint64_t tunnels = 0, totalTunnels = 0, refusedAuth = 0;
         uint64_t channels = 0, totalChannels = 0, targets = 0, totalTargets = 0;
         uint64_t udpStreams = 0, totalUdpStreams = 0, udpBytesUp = 0, udpBytesDown = 0, udpDropped = 0;
     };
@@ -51,7 +50,6 @@ private:
     uint64_t m_nextTunnelId = 1;
 
     std::atomic<uint64_t> m_totalTunnels { 0 };
-    std::atomic<uint64_t> m_rejectedHandshakes { 0 };
     std::atomic<uint64_t> m_refusedAuth { 0 };
     std::atomic<uint64_t> m_activeChannels { 0 };
     std::atomic<uint64_t> m_totalChannels { 0 };

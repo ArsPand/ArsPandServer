@@ -18,6 +18,16 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import authpacket as lp
 
+DEVICE = bytes([9, 9, 9, 9, 9, 9, 9, 9])
+_request = lp.request
+
+
+def request_with_device(user, password, device_id=DEVICE):
+    return _request(user, password, device_id)
+
+
+lp.request = request_with_device
+
 failures = []
 
 
@@ -93,7 +103,7 @@ def frame(kind, flags, stream, length, payload=b""):
 class Server:
     def __init__(self, binary, *args, commands=False):
         self.port = free_port()
-        self.process = subprocess.Popen([binary, "--listen", "127.0.0.1:%d" % self.port, "--allow-private", "--threads", "2", *args],
+        self.process = subprocess.Popen([binary, "--no-panel", "--listen", "127.0.0.1:%d" % self.port, "--allow-private", "--threads", "2", *args],
                                         stdin=subprocess.PIPE if commands else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         deadline = time.time() + 10
         while time.time() < deadline:
@@ -140,7 +150,10 @@ def read_101(sock):
 
 
 def check_handshakes(binary):
-    server = Server(binary)
+    accounts = []
+    for account in ("anyone:anything", "bytewise:pw", "nohandshake:pw", "nohandshake2:pw", "u:p", "same:same"):
+        accounts += ["--user", account]
+    server = Server(binary, *accounts)
     for name, request in HANDSHAKES.items():
         sock = server.connect()
         sock.sendall(request)
@@ -299,7 +312,7 @@ def check_refusals(binary):
     check(closed_by_peer(sock, 8) and time.time() - start < 6, "unfinished login is dropped")
     sock.close()
     output = server.stop()
-    check("login of 'alice' (device legacy) refused" in output, "the refusal is logged: %s" % output[-400:])
+    check("login of 'alice' (device 0909090909090909) refused" in output, "the refusal is logged: %s" % output[-400:])
     check("secret" not in output, "a password was logged: %s" % [l for l in output.splitlines() if "secret" in l])
 
 
@@ -369,7 +382,7 @@ def start_tunnel(server, user, password, device_id):
 
 
 def check_device_sessions(binary):
-    """Device-ID: tunnels of one device make one session, other devices and legacy logins are separate sessions."""
+    """Device-ID: tunnels of one device make one session, other devices separate ones; a login without it is refused."""
     server = Server(binary, "--user", "alice:secret", "--session-linger", "2", commands=True)
     device_a = bytes([1, 2, 3, 4, 5, 6, 7, 8])
     device_b = bytes([8, 7, 6, 5, 4, 3, 2, 1])
@@ -381,8 +394,9 @@ def check_device_sessions(binary):
         tunnels_a.append(sock)
     sock_b, answer = start_tunnel(server, "alice", "secret", device_b)
     check(answer is True, "device b: accepted")
-    sock_legacy, answer = start_tunnel(server, "alice", "secret", b"")
-    check(answer is True, "legacy login without a Device-ID: accepted")
+    sock, answer = start_tunnel(server, "alice", "secret", b"")
+    check(answer is False, "a login without a Device-ID is refused")
+    sock.close()
     sock, answer = start_tunnel(server, "alice", "zq9-not-the-password", device_a)
     check(answer is False, "device a with a wrong password: refused although the device has a session")
     sock.close()
@@ -399,7 +413,6 @@ def check_device_sessions(binary):
     check(answer is True, "device a: reconnect accepted")
     reconnect.close()
     sock_b.close()
-    sock_legacy.close()
     time.sleep(3.5)         # longer than the linger time: the sessions end
 
     server.process.stdin.write("sessions\n")
@@ -408,22 +421,36 @@ def check_device_sessions(binary):
     output = server.stop()
 
     started = [line for line in output.splitlines() if "] session " in line and " started:" in line]
-    check(len(started) == 3, "three sessions started (device a, device b, legacy), got %d: %s" % (len(started), started))
+    check(len(started) == 2, "two sessions started (device a, device b), got %d: %s" % (len(started), started))
     check(any("device 0102030405060708" in line for line in started), "device a is named by its Device-ID in the log")
-    check(any("device legacy" in line for line in started), "the login without a Device-ID is a 'legacy' session")
+    check("without Device-ID" in output, "the refusal of the login without a Device-ID is logged")
     online = [line for line in output.splitlines() if line.startswith("online sessions:")]
-    check(len(online) == 2 and online[0] == "online sessions: 3", "three online sessions listed: %s" % online)
+    check(len(online) == 2 and online[0] == "online sessions: 2", "two online sessions listed: %s" % online)
     check(online[1] == "online sessions: 0", "all sessions ended after the linger time: %s" % online)
-    first_list = output.split("online sessions: 3", 1)[1].split("online sessions:", 1)[0]
+    first_list = output.split("online sessions: 2", 1)[1].split("online sessions:", 1)[0]
     check("tunnels=4" in first_list, "the four tunnels of device a are one session: %s" % first_list)
     ended = [line for line in output.splitlines() if "] session " in line and " ended" in line]
-    check(len(ended) == 3, "three sessions ended, got %d" % len(ended))
+    check(len(ended) == 2, "two sessions ended, got %d" % len(ended))
     check("secret" not in output and "zq9-not-the-password" not in output, "a password was logged")
+
+
+def check_custom_answer(binary):
+    """The answer to the handshake is whatever was configured: no HTTP, binary bytes; and without any account nobody gets in."""
+    server = Server(binary, "--response", "HI \\x00\\xff[crlf][random=4,4]|")
+    sock = server.connect()
+    sock.sendall(b"anything at all")
+    answer = read_until(sock, b"|")
+    check(answer.startswith(b"HI \x00\xff\r\n") and len(answer) == 12, "custom answer %r" % answer)
+    sock.sendall(lp.request("alice", "secret"))
+    check(read_answer(sock) is False and closed_by_peer(sock), "no account configured: every login is refused")
+    sock.close()
+    server.stop()
 
 
 def main():
     binary = sys.argv[1]
     check_handshakes(binary)
+    check_custom_answer(binary)
     check_refusals(binary)
     check_socks_through_mux(binary)
     check_device_sessions(binary)

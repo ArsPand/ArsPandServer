@@ -2,16 +2,17 @@
 
 #include "Authentication.h"
 #include "AuthPacket.h"
+#include "HandshakeResponse.h"
 #include "TargetConnection.h"
 
 #include "clsLog.h"
 
 using namespace netrector;
 
-ServerTunnel::ServerTunnel(const ServerConfig& config, const WebSocketServerHandshake& handshake, SessionManager& sessions, ServerStats& stats)
+ServerTunnel::ServerTunnel(const ServerConfig& config, std::shared_ptr<const TunnelRuntime> runtime, SessionManager& sessions, ServerStats& stats)
     : MultiplexedTunnel(false)
     , m_config(config)
-    , m_handshake(handshake)
+    , m_runtime(std::move(runtime))
     , m_sessions(sessions)
     , m_stats(stats)
 {
@@ -29,6 +30,8 @@ void ServerTunnel::handleOnAccepted()
 
     // the reactor of this connection is known now
     m_control = std::make_shared<TunnelControl>(getReactor(), [this]() { close(true); });
+    if (!m_runtime->connections->add(m_control))
+        close(true);        // the listener was switched off a moment ago
 }
 
 void ServerTunnel::handleOnData(const uint8_t* data, size_t length)
@@ -75,11 +78,7 @@ void ServerTunnel::processHandshake(const uint8_t* data, size_t length)
         break;                                  // no handshake: the login is already here
 
     case AuthPacket::Parse::Invalid:
-        if (m_handshake.evaluate(m_handshakeBuffer) == HandshakeResult::Rejected) {
-            rejectHandshake();
-            return;
-        }
-        const std::string response = m_handshake.makeResponse(m_handshakeBuffer);
+        const std::string response = HandshakeResponse::render(m_runtime->response, m_handshakeBuffer);
         if (!send(response.data(), response.size())) {
             close(true);
             return;
@@ -115,6 +114,10 @@ void ServerTunnel::processAuthentication()
     std::string deviceId;
     if (!Authentication::decodeRequest(content, username, password, deviceId)) {
         refuseAuthentication("not a login");
+        return;
+    }
+    if (deviceId.empty()) {
+        refuseAuthentication("a login without Device-ID (the client is too old)");
         return;
     }
 
@@ -174,6 +177,8 @@ void ServerTunnel::establish(const std::shared_ptr<DeviceSession>& session, std:
     getPeerAddress(peerAddress, peerPort);
     m_tunnelStats = m_stats.addTunnel(peerAddress + ":" + std::to_string(peerPort), session->username);
     m_tunnelStats->session = session;
+    m_counted = true;
+    m_runtime->connections->established.fetch_add(1);
 
     MultiplexedTunnel::handleOnAccepted();      // starts keep-alive, calls onAccepted()
 
@@ -197,22 +202,6 @@ void ServerTunnel::refuseAuthentication(const char* reason)
     close();
 }
 
-void ServerTunnel::rejectHandshake()
-{
-    std::string peerAddress;
-    uint16_t peerPort = 0;
-    getPeerAddress(peerAddress, peerPort);
-    NR_LOG(LOG_INFO, "[server] handshake rejected from %s:%u", peerAddress.c_str(), peerPort);
-
-    m_stats.handshakeRejected();
-    m_state = State::Rejected;
-    std::string().swap(m_handshakeBuffer);
-
-    const std::string& response = m_handshake.rejectResponse();
-    send(response.data(), response.size());
-    close();
-}
-
 void ServerTunnel::onAccepted()
 {
     std::string peerAddress;
@@ -228,6 +217,11 @@ void ServerTunnel::onClose()
     if (m_tunnelStats) {
         m_stats.removeTunnel(m_tunnelStats);
         m_tunnelStats.reset();
+    }
+
+    if (m_counted) {
+        m_counted = false;
+        m_runtime->connections->established.fetch_sub(1);
     }
 
     // After this nothing posted to the tunnel runs. The session loses a tunnel (it ends after the linger time with the last one).

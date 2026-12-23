@@ -89,3 +89,32 @@ tr.disabled > td a { color: #6c7293; }
   .table-responsive td, .table-responsive th { white-space: nowrap; }
   .table-responsive td, .table-responsive th { padding-left: .5rem; padding-right: .5rem; }
 }
+
+/* the preview of a VPN notice */
+.notice-preview { min-height: 3rem; }
+.notice-preview p { margin-bottom: .5rem; }
+.notice-preview h4, .notice-preview h5, .notice-preview h6 { margin: .25rem 0 .5rem; }
+.notice-preview blockquote { margin: 0 0 .5rem; padding-left: .75rem; border-left: 3px solid var(--bs-secondary, #888); opacity: .85; }
+.notice-preview code { background: rgba(127, 127, 127, .2); padding: 0 .25rem; border-radius: 3px; }
+
+.site-row { padding: .5rem .6rem; border: 1px solid rgba(128, 128, 128, .25); border-radius: .4rem; }
+
+.help-tip { display: inline-block; margin-left: .35rem; }
+.help-tip > a { color: var(--mk-font-low-color, #8c93a0); }
+.help-tip > a:hover { color: var(--mk-font-high-color, inherit); }
+.help-pop { position: fixed; z-index: 2000; padding: .6rem .8rem; font-size: .85rem; font-weight: normal; line-height: 1.45; white-space: pre-line;
+  background: var(--mk-base-color, #20232b); color: var(--mk-font-high-color, #e6e6e6); border: 1px solid rgba(128, 128, 128, .5); border-radius: .4rem;
+  box-shadow: 0 .4rem 1.2rem rgba(0, 0, 0, .35); text-transform: none; }
+
+/* ---- ArsPandServer ---- */
+.navbar .navbar-profile { display: flex; flex-wrap: nowrap; align-items: center; gap: .5rem; }
+.navbar .navbar-profile-name { white-space: nowrap; }
+.stat-list { list-style: none; margin: 0; padding: 0; }
+.stat-list li { display: flex; justify-content: space-between; gap: 1rem; padding: .35rem 0; border-bottom: 1px solid rgba(128, 128, 128, .15); }
+.stat-list li:last-child { border-bottom: 0; }
+.stat-list li > span:first-child { color: #9ca3af; min-width: 0; }
+.stat-list li > span:last-child { text-align: end; min-width: 0; overflow-wrap: anywhere; }
+.summary-num { overflow-wrap: anywhere; }
+.section-title { font-size: .95rem; margin-bottom: .75rem; }
+.section-box { border: 1px solid rgba(128, 128, 128, .25); border-radius: .4rem; padding: 1rem; margin-bottom: 1rem; }
+.mono { font-family: monospace; }
