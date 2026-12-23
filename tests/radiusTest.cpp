@@ -166,6 +166,19 @@ static void login(SessionManager& manager, const std::shared_ptr<Tunnel>& tunnel
     });
 }
 
+// the reactor the services under test run on (the server gives them one of its own reactors)
+struct ReactorThread {
+    netrector::EpollReactor reactor { 0, 64 };
+    std::atomic<bool> stop { false };
+    std::thread thread { [this]() { reactor.run(stop); } };
+    ~ReactorThread()
+    {
+        stop = true;
+        reactor.wake();
+        thread.join();
+    }
+};
+
 static bool waitFor(const std::shared_ptr<Tunnel>& tunnel)
 {
     std::unique_lock<std::mutex> lock(tunnel->mutex);
@@ -208,6 +221,7 @@ int main()
     options.secret = "testing123";
     options.timeoutMs = 500;
     options.retries = 2;
+    ReactorThread io;
     RadiusService service(options);
 
     SessionManager::Options managerOptions;
@@ -216,7 +230,7 @@ int main()
     service.setSessions(&manager);
     manager.addListener(&service);
     std::string error;
-    CHECK(service.start(error), "the RADIUS service starts");
+    CHECK(service.start(&io.reactor, error), "the RADIUS service starts");
 
     // 1. four tunnels of one device log in at once: ONE Access-Request, one session, Start is sent
     std::vector<std::shared_ptr<Tunnel>> tunnels;
@@ -334,7 +348,7 @@ int main()
         RadiusService dead(deadOptions);
         SessionManager deadManager(dead, managerOptions);
         dead.setSessions(&deadManager);
-        CHECK(dead.start(error), "the service for the dead server starts");
+        CHECK(dead.start(&io.reactor, error), "the service for the dead server starts");
         auto t = std::make_shared<Tunnel>();
         login(deadManager, t, "frank", "good", deviceA);
         CHECK(waitFor(t), "an answer comes although the server is silent");

@@ -31,8 +31,8 @@ that log in later with the same password are accepted from the session, and a re
 A refused user/password is not asked again for `--reject-cache` seconds, and one user name is limited to `--max-auth-per-minute` questions.
 So the load on the RADIUS server is per device and per accounting interval, never per tunnel or per connection.
 
-Everything RADIUS runs on one thread of its own (libEZRadius is single-threaded); the threads that serve the tunnels only hand work over, so a slow
-RADIUS server never blocks a tunnel.
+Everything RADIUS runs on one of the server's reactors (libEZRadius is single-threaded, so it needs one place; no extra thread). The other threads
+only hand work over, and all of it is asynchronous, so a slow RADIUS server never blocks a tunnel.
 
 ## What is sent
 
