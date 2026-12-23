@@ -13,7 +13,6 @@
 #include <map>
 #include <memory>
 #include <string>
-#include <thread>
 #include <unordered_map>
 
 namespace netrector { class EpollReactor; }
@@ -23,8 +22,9 @@ class EZRadiusPool;
 
 // Authentication, accounting and Disconnect / CoA through a RADIUS server (libEZRadius).
 //
-//  * Runs on ONE thread of its own with its own reactor, because libEZRadius is single-threaded. The tunnels' reactor threads only
-//    post work to it and get the answer posted back (SessionManager does that), so a slow RADIUS server never blocks a tunnel.
+//  * libEZRadius is single-threaded, so everything RADIUS lives on ONE reactor: one of the server's reactors (no thread of its own).
+//    The other reactor threads only post work to it and get the answer posted back (SessionManager does that). All of it is
+//    asynchronous, so a slow or silent RADIUS server never blocks a tunnel.
 //  * Authentication: the SessionManager asks once per device session, never once per tunnel, so a user with several tunnels sends
 //    ONE Access-Request. Attributes: User-Name, User-Password (PAP), NAS-Identifier, NAS-IP-Address (if set), NAS-Port-Type (Virtual),
 //    Service-Type (Framed), Calling-Station-Id = the Device-ID (16 hex digits, not sent for legacy logins), Called-Station-Id = NAS-Identifier.
@@ -44,16 +44,18 @@ public:
     // the sessions that Disconnect-Requests act on; before start()
     void setSessions(SessionManager* sessions) { m_sessions = sessions; }
 
-    bool start(std::string& error);
+    // |reactor| must be running (Server::getShard() after Server::start()) and must outlive stop(). Call from another thread than
+    // the reactor's: start() and stop() hand their work to it and wait.
+    bool start(netrector::EpollReactor* reactor, std::string& error);
     // Waits (at most |waitMs|) for the accounting requests that are on their way (call after SessionManager::shutdown() so that the
-    // Stop of every session is among them), then stops the thread.
+    // Stop of every session is among them), then closes the sockets and timers on the reactor.
     void stop(uint32_t waitMs = 3000);
 
     // Authenticator
     void authenticate(const Request& request, std::function<void(const Decision&)> done) override;
     std::string description() const override;
 
-    // SessionListener (any thread; the work is posted to the RADIUS thread)
+    // SessionListener (any thread; the work is posted to the reactor)
     void onSessionStarted(const std::shared_ptr<DeviceSession>& session) override;
     void onSessionEnded(const std::shared_ptr<DeviceSession>& session, EndCause cause) override;
 
@@ -80,7 +82,9 @@ private:
         std::unique_ptr<EZRadiusClient> client;
     };
 
-    void run();
+    bool open(std::string& error);      // on the reactor thread
+    void close();                       // on the reactor thread
+    bool runOnReactor(std::function<void()> work, uint32_t waitMs);
     void startAuthentication(const Request& request, std::function<void(const Decision&)> done);
     void sessionStarted(const std::shared_ptr<DeviceSession>& session);
     void sessionEnded(const std::shared_ptr<DeviceSession>& session, EndCause cause);
@@ -94,14 +98,14 @@ private:
 
     RadiusOptions m_options;
     SessionManager* m_sessions = nullptr;
-    std::unique_ptr<netrector::EpollReactor> m_reactor;
+    netrector::EpollReactor* m_reactor = nullptr;        // not owned
     std::shared_ptr<EZRadiusPool> m_pool;
     std::unique_ptr<EZCoA> m_coa;
-    std::thread m_thread;
-    std::atomic<bool> m_stop { false };
     std::atomic<bool> m_running { false };
 
-    // only touched on the RADIUS thread
+    // only touched on the reactor thread
+    bool m_active = false;                      // open() done and close() not yet: posted work checks it
+    uint64_t m_timer = 0;
     uint64_t m_nextCall = 1;
     std::unordered_map<uint64_t, Call> m_calls;
     std::unordered_map<uint64_t, AcctState> m_states;

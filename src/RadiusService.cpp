@@ -12,7 +12,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <future>
 #include <random>
+#include <thread>
 
 namespace {
 
@@ -84,15 +86,46 @@ std::string RadiusService::description() const
         + (m_options.failOpen ? ", FAIL-OPEN: logins are accepted when the server does not answer" : ", logins are refused when the server does not answer") + ")";
 }
 
-bool RadiusService::start(std::string& error)
+bool RadiusService::runOnReactor(std::function<void()> work, uint32_t waitMs)
+{
+    auto done = std::make_shared<std::promise<void>>();
+    std::future<void> future = done->get_future();
+    m_reactor->post([work = std::move(work), done]() {
+        work();
+        done->set_value();
+    });
+    return future.wait_for(std::chrono::milliseconds(waitMs)) == std::future_status::ready;
+}
+
+bool RadiusService::start(netrector::EpollReactor* reactor, std::string& error)
 {
     if (m_options.host.empty() || m_options.secret.empty()) {
         error = "RADIUS needs a server and a secret";
         return false;
     }
+    if (!reactor) {
+        error = "no reactor";
+        return false;
+    }
+    m_reactor = reactor;
 
-    m_reactor = std::make_unique<netrector::EpollReactor>(0, 1024);
+    // the library's objects are created on the thread that will run them
+    auto ok = std::make_shared<bool>(false);
+    auto reason = std::make_shared<std::string>();
+    if (!runOnReactor([this, ok, reason]() { *ok = open(*reason); }, 15000)) {
+        error = "the reactor did not answer";
+        return false;
+    }
+    if (!*ok) {
+        error = *reason;
+        return false;
+    }
+    m_running = true;
+    return true;
+}
 
+bool RadiusService::open(std::string& error)
+{
     EZClientSettings settings;
     settings.Host = m_options.host;
     settings.Secret = m_options.secret;
@@ -103,7 +136,7 @@ bool RadiusService::start(std::string& error)
     settings.RetryCount = static_cast<int>(std::max<uint32_t>(1, m_options.retries));
     settings.NAS_IP = m_options.nasIp;
 
-    m_pool = EZRadiusPool::create(m_reactor.get(), settings);
+    m_pool = EZRadiusPool::create(m_reactor, settings);
     if (!m_pool) {
         error = "cannot create the RADIUS connection pool";
         return false;
@@ -111,7 +144,7 @@ bool RadiusService::start(std::string& error)
     m_pool->setConnections(static_cast<int>(std::max<uint32_t>(1, m_options.connections)));
 
     if (m_options.coaPort != 0 && m_sessions) {
-        m_coa = std::make_unique<EZCoA>(m_reactor.get(), settings);
+        m_coa = std::make_unique<EZCoA>(m_reactor, settings);
         m_coa->SetGetRequests([](RADIUSPacketTypeCodes type, RadiusPacket& request, EZResponse& response, void* self) {
             return static_cast<RADIUSPacketTypeCodes>(static_cast<RadiusService*>(self)->coaRequest(static_cast<int>(type), request, response));
         }, this);
@@ -123,15 +156,9 @@ bool RadiusService::start(std::string& error)
     }
 
     m_nextRetry = Clock::now() + std::chrono::seconds(RetryEverySeconds);
-    m_running = true;
-    m_thread = std::thread([this]() { run(); });
+    m_timer = m_reactor->addTimer(TickMs, [this]() { tick(); });
+    m_active = true;
     return true;
-}
-
-void RadiusService::run()
-{
-    m_reactor->addTimer(TickMs, [this]() { tick(); });
-    m_reactor->run(m_stop);
 }
 
 void RadiusService::stop(uint32_t waitMs)
@@ -139,25 +166,29 @@ void RadiusService::stop(uint32_t waitMs)
     if (!m_running.exchange(false))
         return;
 
-    // the Stop of every session (queued by SessionManager::shutdown()) is on its way: give it time to be acknowledged
+    // The Stop of every session (queued by SessionManager::shutdown()) is on its way: give it time to be acknowledged. The first
+    // empty task makes sure that everything posted before this call has been handled, so the in-flight count is complete.
     const auto deadline = Clock::now() + std::chrono::milliseconds(waitMs);
+    runOnReactor([]() {}, waitMs);
     while (m_accountingInFlight.load() > 0 && Clock::now() < deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     if (m_accountingInFlight.load() > 0)
         NR_LOG(netrector::LOG_WARN, "[radius] %d accounting request(s) were not acknowledged before the server stopped", m_accountingInFlight.load());
 
-    m_stop = true;
-    m_reactor->wake();
-    if (m_thread.joinable())
-        m_thread.join();
+    if (!runOnReactor([this]() { close(); }, 5000))
+        NR_LOG(netrector::LOG_WARN, "[radius] the reactor did not answer: the RADIUS sockets are not closed");
+}
 
-    // everything lives on the (now idle) reactor: destroy in the order the library asks for (clients, pool, then the reactor)
+void RadiusService::close()
+{
+    m_active = false;
+    m_reactor->removeTimer(m_timer);
+    // in the order the library asks for: clients, CoA, pool
     m_calls.clear();
     m_coa.reset();
     if (m_pool)
         m_pool->close();
     m_pool.reset();
-    m_reactor.reset();
 }
 
 RadiusService::Stats RadiusService::stats() const
@@ -185,6 +216,12 @@ void RadiusService::authenticate(const Request& request, std::function<void(cons
 
 void RadiusService::startAuthentication(const Request& request, std::function<void(const Decision&)> done)
 {
+    if (!m_active) {
+        Decision decision;
+        decision.reason = "the RADIUS service is stopped";
+        done(decision);
+        return;
+    }
     m_accessRequests++;
 
     EZClientSettings settings;
@@ -196,7 +233,7 @@ void RadiusService::startAuthentication(const Request& request, std::function<vo
     settings.RetryCount = static_cast<int>(std::max<uint32_t>(1, m_options.retries));
     settings.Pool = m_pool;
 
-    auto client = std::make_unique<EZRadiusClient>(m_reactor.get(), settings);
+    auto client = std::make_unique<EZRadiusClient>(m_reactor, settings);
     bool built = client->AddAttribute(USER_NAME, request.username.c_str())
         && client->AddAttribute(USER_PASSWORD, request.password.c_str())
         && client->AddAttribute(NAS_IDENTIFIER, m_options.nasIdentifier.c_str())
@@ -312,6 +349,8 @@ void RadiusService::scheduleInterim(uint64_t id, AcctState& state, bool first)
 
 void RadiusService::sessionStarted(const std::shared_ptr<DeviceSession>& session)
 {
+    if (!m_active)
+        return;
     AcctState& state = m_states[session->id];
     state.session = session;
     scheduleInterim(session->id, state, true);
@@ -320,6 +359,8 @@ void RadiusService::sessionStarted(const std::shared_ptr<DeviceSession>& session
 
 void RadiusService::sessionEnded(const std::shared_ptr<DeviceSession>& session, EndCause cause)
 {
+    if (!m_active)
+        return;
     const auto found = m_states.find(session->id);
     if (found != m_states.end()) {
         if (found->second.due != m_due.end())
@@ -340,7 +381,7 @@ void RadiusService::sendAccounting(AcctRecord record)
     settings.RetryCount = static_cast<int>(std::max<uint32_t>(1, m_options.retries));
     settings.Pool = m_pool;
 
-    auto client = std::make_unique<EZRadiusClient>(m_reactor.get(), settings);
+    auto client = std::make_unique<EZRadiusClient>(m_reactor, settings);
     bool built = client->AddAttribute(ACCT_STATUS_TYPE, record.status)
         && client->AddAttribute(USER_NAME, record.username.c_str())
         && client->AddAttribute(ACCT_SESSION_ID, record.sessionId.c_str())

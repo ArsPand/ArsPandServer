@@ -98,14 +98,6 @@ int ServerApplication::run()
         m_tlsContext = tlsContext.get();
     }
 
-    if (m_radius) {
-        std::string error;
-        if (!m_radius->start(error)) {
-            NR_LOG(LOG_ERROR, "[server] RADIUS: %s", error.c_str());
-            return 1;
-        }
-    }
-
     Server server(maxConnections, threads);
     server.setUseGarbageCollector(false);
 
@@ -117,6 +109,16 @@ int ServerApplication::run()
     if (!server.start()) {
         NR_LOG(LOG_ERROR, "[server] cannot start the reactor threads");
         return 1;
+    }
+
+    // RADIUS runs on the reactor of the first shard (no thread of its own)
+    if (m_radius) {
+        std::string error;
+        if (!m_radius->start(server.getShard(0), error)) {
+            NR_LOG(LOG_ERROR, "[server] RADIUS: %s", error.c_str());
+            server.stop();
+            return 1;
+        }
     }
 
     NR_LOG(LOG_INFO, "[server] authentication: %s", m_authenticator->description().c_str());
