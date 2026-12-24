@@ -1,7 +1,6 @@
 #ifndef SESSIONMANAGER_H
 #define SESSIONMANAGER_H
 
-#include "Authentication.h"
 #include "Authenticator.h"
 
 #include <atomic>
@@ -132,7 +131,6 @@ struct LoginResult {
     bool accepted = false;
     std::shared_ptr<DeviceSession> session;     // set when accepted
     std::string reason;
-    uint8_t status = Authentication::StatusRefused;     // what the client is told when refused
 };
 
 // The sessions of ArsPandServer and the gate in front of the authenticator.
@@ -144,16 +142,12 @@ struct LoginResult {
 //    one user can cause only a limited number of questions per minute: wrong passwords cannot flood the authenticator (RADIUS).
 //  * A session ends the moment its last tunnel closes. With a linger time (0 by default) it stays that long, so that a reconnect
 //    continues it instead of starting a new accounting session.
-//  * A device that was disconnected (administrator, RADIUS Disconnect-Request) is remembered for a while and refused without asking the
-//    authenticator, with a status that tells the client to stop: otherwise it would reconnect at once, and two devices of one account
-//    with a limit of one session would disconnect each other for ever. A new connection of the app has a new Device-ID and is asked as usual.
 //
 // Thread-safe: sessions are split into shards by user name, each with its own mutex.
 class SessionManager {
 public:
     struct Options {
         uint32_t lingerSeconds = 0;
-        uint32_t disconnectedSeconds = 3600;        // how long a disconnected device stays refused
         uint32_t rejectCacheSeconds = 30;
         uint32_t maxAuthPerUserPerMinute = 30;      // questions to the authenticator per user name (0 = no limit)
     };
@@ -181,9 +175,8 @@ public:
 
     // close all tunnels of a session / of every session of a user; the session ends when the last one is closed. Returns how many sessions.
     size_t disconnectSession(uint64_t sessionId, EndCause cause = EndCause::Disconnected);
-    // |replacementPossible|: the request came from the RADIUS server, which may disconnect a session to make room for another device
-    size_t disconnectByAccountingId(const std::string& accountingId, EndCause cause = EndCause::Disconnected, bool replacementPossible = false);
-    size_t disconnectUser(const std::string& username, EndCause cause = EndCause::Disconnected, bool replacementPossible = false);
+    size_t disconnectByAccountingId(const std::string& accountingId, EndCause cause = EndCause::Disconnected);
+    size_t disconnectUser(const std::string& username, EndCause cause = EndCause::Disconnected);
     // the session with this Acct-Session-Id (nullptr if none)
     std::shared_ptr<DeviceSession> findByAccountingId(const std::string& accountingId) const;
 
@@ -205,24 +198,12 @@ private:
         std::chrono::steady_clock::time_point windowStart;
         uint32_t count = 0;
     };
-    struct Disconnected {
-        std::chrono::steady_clock::time_point until;
-        uint8_t status = 0;
-    };
-    // the last login of a user that needed a new session: which device, with which password, when
-    struct Arrival {
-        std::string key;
-        std::string verifier;
-        std::chrono::steady_clock::time_point at;
-    };
     struct Shard {
         mutable std::mutex mutex;
         std::unordered_map<std::string, std::shared_ptr<DeviceSession>> sessions;      // key: user \0 deviceId
         std::unordered_map<std::string, std::shared_ptr<Pending>> pending;             // same key
         std::unordered_map<std::string, std::chrono::steady_clock::time_point> refused; // user \0 verifier -> until
         std::unordered_map<std::string, Throttle> throttles;                           // user name
-        std::unordered_map<std::string, Disconnected> disconnected;                    // key: user \0 deviceId
-        std::unordered_map<std::string, Arrival> arrivals;                             // user name
     };
     static constexpr size_t ShardCount = 16;
 
@@ -232,7 +213,7 @@ private:
     void complete(const std::string& key, const std::string& username, const std::shared_ptr<Pending>& pending,
                   const Authenticator::Request& request, const Authenticator::Decision& decision);
     void finish(const std::shared_ptr<DeviceSession>& session, EndCause cause);
-    void disconnectLocked(const std::shared_ptr<DeviceSession>& session, EndCause cause, bool replacementPossible = false);
+    void disconnectLocked(const std::shared_ptr<DeviceSession>& session, EndCause cause);
     void finishIfIdle(const std::shared_ptr<DeviceSession>& session);
     void ended(const std::shared_ptr<DeviceSession>& session, EndCause cause);
 

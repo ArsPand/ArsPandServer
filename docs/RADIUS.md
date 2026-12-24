@@ -60,9 +60,6 @@ Service-Type = Framed, Called-Station-Id = NAS-Identifier, Calling-Station-Id = 
 * CoA-Request with `Session-Timeout` and/or `Acct-Interim-Interval` changes them for the session (ACK); any other CoA is NAKed with
   Error-Cause 401 (Unsupported-Attribute). Rate limits (`Mikrotik-Rate-Limit`) are not enforced by the server.
 
-A disconnected device is refused for one hour and is told to stop, so it does not log in again by itself; see [PROTOCOL.md](PROTOCOL.md) (login
-status 2 and 3). This is decided by ArsPandServer and needs no RADIUS attribute.
-
 ## MikroTik User Manager
 
 * User Manager must have ArsPandServer as a router with the same shared secret, the **address its packets come from**, and `coa-port` equal to
@@ -71,8 +68,9 @@ status 2 and 3). This is decided by ArsPandServer and needs no RADIUS attribute.
   packet is dropped.
 * To disconnect a user use `/user-manager/session/close-session` (it sends a Disconnect-Request). Removing the session record only deletes the
   record, the NAS is not told.
-* With `shared-users=1` a second login of a user makes User Manager refuse it once and disconnect the older session; the second device gets in at
-  its next try (about 30 s later) and the first one is told "used elsewhere".
+* With `shared-users=1` User Manager refuses the second login once and disconnects the older session; the second device gets in at its next try
+  (ArsPandCore waits 30 s after a refusal). The disconnected device reconnects by itself, so two devices that both stay connected take the
+  session from each other. MikroBase accepts the new login at once and disconnects the oldest session.
 * In the server log a received request shows as `[radius] Disconnect-Request: ...`. `EZRadiusServer: bad ...` or nothing at all means it was
   dropped (secret, address or port). Disconnect-Requests with a Message-Authenticator need libEZRadius with
   [the fix of 2026-12](https://github.com/crazyfull/libEZRadius/pull/9).
