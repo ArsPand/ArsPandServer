@@ -45,7 +45,7 @@ private:
     void processAuthentication();
     void establish(const std::shared_ptr<DeviceSession>& session, std::string pending);
     void loginDecided(const LoginResult& result);
-    void refuseAuthentication(const char* reason);
+    void refuseAuthentication(const char* reason, uint8_t status = Authentication::StatusRefused);
 
     const ServerConfig& m_config;
     const std::shared_ptr<const TunnelRuntime> m_runtime;

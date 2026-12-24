@@ -56,6 +56,15 @@ client -> server   ULEN | UNAME | PLEN | PASSWD | DEVICE_ID   ULEN 1..255, PLEN 
 server -> client   STATUS                                     0 = accepted; any other value = refused
 ```
 
+| STATUS | Meaning | What the client should do |
+|---|---|---|
+| 0 | accepted | |
+| 1 | refused (wrong password, account not allowed, too many attempts, ...) | try again later |
+| 2 | this device was disconnected by an administrator or the RADIUS server | stop; only the user connects again |
+| 3 | as 2, because another device of the account logged in just before | stop and tell the user the account is in use on another device |
+
+A client that only knows 0 and "refused" keeps working: it retries later and is refused again.
+
 **Device-ID.** ArsPandCore generates 8 random bytes (never all zero) every time a core is created and sends the *same* value in the login of
 **every tunnel** of that core, including reconnects. All tunnels with the same user name and Device-ID are one **session**. It is not a
 hardware id and not a secret; a new run of the app is a new device. **A login without the 8 bytes is refused.** The content must be
@@ -70,8 +79,14 @@ exactly `1 + ULEN + 1 + PLEN + 8` bytes.
   accepted from the session without a question. A different password is asked again.
 * A refused user name + password is remembered for `--reject-cache` seconds (default 30) and is not asked again; one user name causes at most
   `--max-auth-per-minute` questions (default 30). Wrong passwords cannot flood the authenticator.
-* When the last tunnel of a session closes, the session stays for `--session-linger` seconds (default 60): a reconnect (screen off/on, network change)
-  continues it. After that it ends (RADIUS accounting sends its Stop then).
+* A session ends **as soon as its last tunnel closes** (RADIUS accounting sends its Stop then). With `--session-linger` above 0 (default 0) it is
+  kept that long, so that a reconnect (network change) continues it. A tunnel whose phone vanished without closing the connection is closed by the
+  keep-alive (`--keepalive`, default 30 s: after one to two periods).
+* **A disconnected device stays refused.** After *Disconnect* (panel) or a Disconnect-Request (RADIUS), the same (user name, Device-ID) is answered
+  with status 2 or 3 for one hour, without asking the authenticator. Connecting again in the app makes a new Device-ID, which is asked as usual.
+  Status 3 is chosen when the Disconnect-Request came from the RADIUS server and another device logged in with the same password at most 30 s
+  before (a RADIUS server with a limit of one session per user does exactly that). This is a deduction, RADIUS has no field that says it. The
+  memory is not kept across a restart of the server.
 * The password is kept only as an HMAC-SHA256 with a per-process random key (compared in constant time), never as text.
 * The stdin command `sessions` prints the online sessions; the web panel shows them live.
 

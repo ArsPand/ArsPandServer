@@ -16,11 +16,16 @@
 //                      so that the tunnels of one device can be told from those of another device of the same user. ArsPandServer refuses
 //                      a login without it (the first versions of ArsPandCore).
 //   server -> client   STATUS (1 byte)           0 = accepted: mux frames follow; anything else = refused: the connection is closed
+//                      1 = refused (wrong password, account not allowed, ...): the client may try again later
+//                      2 = this connection was disconnected by an administrator or the RADIUS server: the client must stop trying
+//                      3 = as 2, and another device of the same account logged in just before: the account is in use elsewhere
 namespace Authentication {
 
 constexpr size_t DeviceIdLength = 8;
 constexpr uint8_t StatusAccepted = 0;
 constexpr uint8_t StatusRefused = 1;
+constexpr uint8_t StatusDisconnected = 2;
+constexpr uint8_t StatusUsedElsewhere = 3;
 
 // false when |content| is not a login (empty user name, lengths that do not add up). |deviceId| is the 8 bytes, or empty when the login has none (the server refuses that).
 bool decodeRequest(const std::string& content, std::string& username, std::string& password, std::string& deviceId);

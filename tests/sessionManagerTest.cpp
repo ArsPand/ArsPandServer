@@ -195,6 +195,46 @@ int main()
     manager.shutdown();
     CHECK(manager.sessionCount() == 0, "shutdown ends every session");
 
+    // 10. without a linger time (the default) a session ends with its last tunnel
+    SessionManager direct(authenticator, SessionManager::Options());
+    auto only = makeTunnel();
+    login(direct, only, "carol", "good", deviceA);
+    CHECK(waitFor(only) && only->result.accepted, "carol accepted");
+    auto first = only->result.session;
+    only->control->detach();
+    direct.release(first, only->control);
+    CHECK(first->ended() && direct.sessionCount() == 0, "the session ends at once with its last tunnel");
+
+    // 11. a disconnected device is told so without a question; another device of the account is not affected
+    auto kicked = makeTunnel();
+    login(direct, kicked, "carol", "good", deviceA);
+    CHECK(waitFor(kicked) && kicked->result.accepted, "carol accepted again");
+    CHECK(direct.disconnectByAccountingId(kicked->result.session->accountingId, EndCause::Disconnected, true) == 1, "disconnect");
+    auto gone = kicked->control->detach();
+    direct.release(gone, kicked->control);
+    CHECK(direct.sessionCount() == 0, "a disconnected session is gone");
+    int asked = authenticator.calls;
+    auto retry = makeTunnel();
+    login(direct, retry, "carol", "good", deviceA);
+    CHECK(waitFor(retry) && !retry->result.accepted && retry->result.status == Authentication::StatusDisconnected, "the device is told to stop");
+    CHECK(authenticator.calls == asked, "without a question to the authenticator");
+
+    // 12. disconnected by the RADIUS server right after another device of the account logged in: "used elsewhere"
+    auto older = makeTunnel();
+    login(direct, older, "dave", "good", deviceA);
+    CHECK(waitFor(older) && older->result.accepted, "dave's first device");
+    auto newer = makeTunnel();
+    login(direct, newer, "dave", "good", deviceB);
+    CHECK(waitFor(newer) && newer->result.accepted, "dave's second device");
+    CHECK(direct.disconnectByAccountingId(older->result.session->accountingId, EndCause::Disconnected, true) == 1, "disconnect the older");
+    gone = older->control->detach();
+    direct.release(gone, older->control);
+    auto back = makeTunnel();
+    login(direct, back, "dave", "good", deviceA);
+    CHECK(waitFor(back) && !back->result.accepted && back->result.status == Authentication::StatusUsedElsewhere, "told: used elsewhere");
+    CHECK(direct.sessionCount() == 1, "the second device stays online");
+    direct.shutdown();
+
     if (failures) {
         std::printf("%d check(s) failed\n", failures);
         return 1;
