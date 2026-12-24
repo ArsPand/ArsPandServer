@@ -27,7 +27,7 @@ secret, and, for Disconnect / CoA, ArsPandServer must be reachable on UDP `--rad
 
 ArsPandCore opens several tunnels per user and sends the same Device-ID in all of them (see [PROTOCOL.md](PROTOCOL.md)). The server groups the tunnels of
 one (user name, Device-ID) into a **session** and asks RADIUS **once per session**: tunnels that log in together wait for the same answer, tunnels
-that log in later with the same password are accepted from the session, and a reconnect inside `--session-linger` (60 s) continues the same session.
+that log in later with the same password are accepted from the session. The session ends with its last tunnel (`--session-linger`, default 0).
 A refused user/password is not asked again for `--reject-cache` seconds, and one user name is limited to `--max-auth-per-minute` questions.
 So the load on the RADIUS server is per device and per accounting interval, never per tunnel or per connection.
 
@@ -46,7 +46,7 @@ Service-Type = Framed, Called-Station-Id = NAS-Identifier, Calling-Station-Id = 
 
 * `Start` when the session starts.
 * `Interim-Update` every Acct-Interim-Interval (±10 % random, so that thousands of sessions do not report in the same second).
-* `Stop` when the session ends, with Acct-Terminate-Cause: 1 User-Request (all tunnels closed and the linger time passed), 5 Session-Timeout,
+* `Stop` when the session ends, with Acct-Terminate-Cause: 1 User-Request (all tunnels closed), 5 Session-Timeout,
   6 Admin-Reset (Disconnect-Request), 11 NAS-Reboot (the server stops).
 * Interim and Stop carry Acct-Session-Time and Acct-Input-Octets / Acct-Output-Octets with the Gigawords attributes: the totals of **all tunnels of the
   session** (input = from the user, output = to the user; TCP payload and UDP datagrams, without tunnel overhead).
@@ -59,6 +59,23 @@ Service-Type = Framed, Called-Station-Id = NAS-Identifier, Calling-Station-Id = 
   (Session-Context-Not-Found). The Stop follows with Admin-Reset.
 * CoA-Request with `Session-Timeout` and/or `Acct-Interim-Interval` changes them for the session (ACK); any other CoA is NAKed with
   Error-Cause 401 (Unsupported-Attribute). Rate limits (`Mikrotik-Rate-Limit`) are not enforced by the server.
+
+A disconnected device is refused for one hour and is told to stop, so it does not log in again by itself; see [PROTOCOL.md](PROTOCOL.md) (login
+status 2 and 3). This is decided by ArsPandServer and needs no RADIUS attribute.
+
+## MikroTik User Manager
+
+* User Manager must have ArsPandServer as a router with the same shared secret, the **address its packets come from**, and `coa-port` equal to
+  `--radius-coa-port` (3799). UDP on that port must reach ArsPandServer (no NAT or firewall in between).
+* ArsPandServer accepts requests only from the address given as `--radius-server`. If User Manager sends from another address of the router, the
+  packet is dropped.
+* To disconnect a user use `/user-manager/session/close-session` (it sends a Disconnect-Request). Removing the session record only deletes the
+  record, the NAS is not told.
+* With `shared-users=1` a second login of a user makes User Manager refuse it once and disconnect the older session; the second device gets in at
+  its next try (about 30 s later) and the first one is told "used elsewhere".
+* In the server log a received request shows as `[radius] Disconnect-Request: ...`. `EZRadiusServer: bad ...` or nothing at all means it was
+  dropped (secret, address or port). Disconnect-Requests with a Message-Authenticator need libEZRadius with
+  [the fix of 2026-12](https://github.com/crazyfull/libEZRadius/pull/9).
 
 ## Statistics
 

@@ -152,7 +152,7 @@ void ServerTunnel::loginDecided(const LoginResult& result)
 
     if (!result.accepted) {
         NR_LOG(LOG_INFO, "[server] login refused (%s)", result.reason.c_str());
-        refuseAuthentication(nullptr);
+        refuseAuthentication(nullptr, result.status);
         return;
     }
 
@@ -187,7 +187,7 @@ void ServerTunnel::establish(const std::shared_ptr<DeviceSession>& session, std:
         MultiplexedTunnel::handleOnData(reinterpret_cast<const uint8_t*>(pending.data()), pending.size());
 }
 
-void ServerTunnel::refuseAuthentication(const char* reason)
+void ServerTunnel::refuseAuthentication(const char* reason, uint8_t status)
 {
     if (reason)
         NR_LOG(LOG_INFO, "[server] authentication refused: %s", reason);
@@ -197,7 +197,7 @@ void ServerTunnel::refuseAuthentication(const char* reason)
     std::string().swap(m_authBuffer);
     std::string().swap(m_decidingBuffer);
 
-    const std::string answer = Authentication::makeResponse(Authentication::StatusRefused);
+    const std::string answer = Authentication::makeResponse(status);
     send(answer.data(), answer.size());
     close();
 }

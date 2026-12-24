@@ -89,12 +89,13 @@ it (old clients) is refused. All tunnels of one (user, Device-ID) are one **sess
 
 * the user is checked **once per session**, not once per tunnel;
 * traffic and time are counted per session;
-* when the last tunnel closed, the session is kept for *Session linger* (60 s), so a reconnect continues it;
+* a session ends as soon as its last tunnel closed (*Session linger*, 0 by default, can keep it for a reconnect);
 * a refused password is not asked again for *Refusal cache* (30 s), and one user name is checked at most *Logins per user per
   minute* (30) times.
 
 **Online Users** shows the sessions live (user, Device-ID, address, tunnels, download, upload, duration). *Disconnect* closes a
-session; a running app logs in again, so to keep a user out switch the user off (or change it in RADIUS).
+session and the app is told to stop (it does not reconnect by itself); the user can connect again in the app. To keep a user out, switch the user
+off (or change it in RADIUS). See [PROTOCOL.md](PROTOCOL.md).
 
 ## 6. Settings
 
@@ -104,7 +105,7 @@ again). Tunnels, users and the account need no restart.
 | Setting (`--option` of `--no-panel`) | Default | Meaning |
 |---|---|---|
 | `--handshake-timeout` | 10 s | time for handshake and login together |
-| `--session-linger` | 60 s | see Sessions |
+| `--session-linger` | 0 | see Sessions |
 | `--reject-cache` | 30 s | see Sessions |
 | `--max-auth-per-minute` | 30 | see Sessions, 0 = no limit |
 | `--keepalive` | 30 s | mux ping, keeps CDN connections open; 0 = off |

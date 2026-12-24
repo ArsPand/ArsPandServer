@@ -349,7 +349,8 @@ void RadiusService::scheduleInterim(uint64_t id, AcctState& state, bool first)
 
 void RadiusService::sessionStarted(const std::shared_ptr<DeviceSession>& session)
 {
-    if (!m_active)
+    // already over (its last tunnel closed on another thread while this was on the way): the Stop is enough
+    if (!m_active || session->ended())
         return;
     AcctState& state = m_states[session->id];
     state.session = session;
@@ -488,9 +489,9 @@ uint32_t RadiusService::coaRequest(int type, RadiusPacket& request, EZResponse& 
     if (type == DISCONNECT_REQUEST) {
         size_t count = 0;
         if (!sessionId.empty())
-            count = m_sessions->disconnectByAccountingId(sessionId, EndCause::Disconnected);
+            count = m_sessions->disconnectByAccountingId(sessionId, EndCause::Disconnected, true);
         else if (user.valid && !user.strValue.empty())
-            count = m_sessions->disconnectUser(user.strValue, EndCause::Disconnected);
+            count = m_sessions->disconnectUser(user.strValue, EndCause::Disconnected, true);
         if (count == 0) {
             response.AddAttribute(static_cast<RADIUSAttribute>(101), ErrorSessionContextNotFound);
             return DISCONNECT_NAK;

@@ -59,7 +59,7 @@ const std::vector<Option>& all()
 {
     static const std::vector<Option> options = {
         NUMBER("handshake-timeout", "settings", "Sessions", "Handshake timeout (seconds)", "time for the handshake and the login", handshakeTimeoutSeconds, 1, 3600),
-        NUMBER("session-linger", "settings", "Sessions", "Session linger (seconds)", "a device whose tunnels closed stays online this long", sessionLingerSeconds, 0, Any),
+        NUMBER("session-linger", "settings", "Sessions", "Session linger (seconds)", "0 = offline as soon as its last tunnel closes", sessionLingerSeconds, 0, Any),
         NUMBER("reject-cache", "settings", "Sessions", "Refusal cache (seconds)", "a refused password is not asked again", rejectCacheSeconds, 0, Any),
         NUMBER("max-auth-per-minute", "settings", "Sessions", "Logins per user per minute", "0 = no limit", maxAuthPerUserPerMinute, 0, Any),
 

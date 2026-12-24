@@ -14,6 +14,8 @@
 namespace {
 
 using Clock = std::chrono::steady_clock;
+// a new device that logged in this shortly before a RADIUS disconnect is taken to be its reason
+constexpr std::chrono::seconds ReplacementWindow(30);
 
 std::string sessionKey(const std::string& username, const std::string& deviceId)
 {
@@ -188,9 +190,19 @@ void SessionManager::login(const Authenticator::Request& request, const std::sha
     {
         std::lock_guard<std::mutex> lock(shard.mutex);
 
+        // 0. this device was disconnected: it is told so, whatever it sends
+        const auto gone = shard.disconnected.find(key);
+        if (gone != shard.disconnected.end() && gone->second.until > now) {
+            answerNow = true;
+            immediate.reason = "this device was disconnected";
+            immediate.status = gone->second.status;
+        }
+
         // 1. the session of this device exists and this is its password: no question at all
         auto found = shard.sessions.find(key);
-        if (found != shard.sessions.end() && !found->second->ended()) {
+        if (!answerNow && found == shard.sessions.end())
+            shard.arrivals[request.username] = { key, verifier, now };
+        if (!answerNow && found != shard.sessions.end() && !found->second->ended()) {
             std::string current;
             bool disconnecting;
             {
@@ -276,6 +288,7 @@ void SessionManager::complete(const std::string& key, const std::string& usernam
     std::vector<bool> attached;
     std::shared_ptr<DeviceSession> session;
     bool created = false;
+    uint8_t refusedStatus = 0;
     {
         std::lock_guard<std::mutex> lock(shard.mutex);
         const auto p = shard.pending.find(key);
@@ -283,7 +296,10 @@ void SessionManager::complete(const std::string& key, const std::string& usernam
             shard.pending.erase(p);
         waiters.swap(pending->waiters);
 
-        if (decision.accepted) {
+        const auto gone = shard.disconnected.find(key);
+        if (gone != shard.disconnected.end() && gone->second.until > Clock::now()) {
+            refusedStatus = gone->second.status;
+        } else if (decision.accepted) {
             const auto found = shard.sessions.find(key);
             bool usable = found != shard.sessions.end() && !found->second->ended();
             if (usable) {
@@ -313,6 +329,15 @@ void SessionManager::complete(const std::string& key, const std::string& usernam
                 shard.refused.clear();
             shard.refused[username + std::string(1, '\0') + pending->verifier] = Clock::now() + std::chrono::seconds(m_options.rejectCacheSeconds);
         }
+    }
+
+    if (refusedStatus != 0) {
+        LoginResult result;
+        result.reason = "this device was disconnected";
+        result.status = refusedStatus;
+        for (Waiter& waiter : waiters)
+            waiter.done(result);
+        return;
     }
 
     if (!decision.accepted) {
@@ -364,6 +389,24 @@ void SessionManager::release(const std::shared_ptr<DeviceSession>& session, cons
         listener->onSessionTunnelsChanged(session);
     if (empty && disconnecting)
         finish(session, cause);
+    else if (empty && m_options.lingerSeconds == 0)
+        finishIfIdle(session);
+}
+
+// Ends a session that has no tunnel, unless one arrived meanwhile (both checked under the lock the logins use).
+void SessionManager::finishIfIdle(const std::shared_ptr<DeviceSession>& session)
+{
+    {
+        Shard& shard = shardFor(session->username);
+        std::lock_guard<std::mutex> lock(shard.mutex);
+        std::lock_guard<std::mutex> sessionLock(session->m_mutex);
+        if (!session->m_controls.empty() || session->m_ended.exchange(true))
+            return;
+        const auto found = shard.sessions.find(sessionKey(session->username, session->deviceId));
+        if (found != shard.sessions.end() && found->second == session)
+            shard.sessions.erase(found);
+    }
+    ended(session, EndCause::NoTunnels);
 }
 
 void SessionManager::finish(const std::shared_ptr<DeviceSession>& session, EndCause cause)
@@ -377,6 +420,11 @@ void SessionManager::finish(const std::shared_ptr<DeviceSession>& session, EndCa
         if (found != shard.sessions.end() && found->second == session)
             shard.sessions.erase(found);
     }
+    ended(session, cause);
+}
+
+void SessionManager::ended(const std::shared_ptr<DeviceSession>& session, EndCause cause)
+{
     const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - session->startedAt).count();
     NR_LOG(netrector::LOG_INFO, "[server] session %llu ended (%s): '%s' device %s, %lld s, uploaded %llu B, downloaded %llu B",
            static_cast<unsigned long long>(session->id), endCauseText(cause), session->username.c_str(), session->deviceText.c_str(),
@@ -407,9 +455,13 @@ void SessionManager::sweep()
             it = it->second <= now ? shard.refused.erase(it) : std::next(it);
         for (auto it = shard.throttles.begin(); it != shard.throttles.end();)
             it = now - it->second.windowStart >= std::chrono::minutes(2) ? shard.throttles.erase(it) : std::next(it);
+        for (auto it = shard.disconnected.begin(); it != shard.disconnected.end();)
+            it = it->second.until <= now ? shard.disconnected.erase(it) : std::next(it);
+        for (auto it = shard.arrivals.begin(); it != shard.arrivals.end();)
+            it = now - it->second.at >= ReplacementWindow ? shard.arrivals.erase(it) : std::next(it);
     }
     for (const auto& session : expired)
-        finish(session, EndCause::NoTunnels);
+        finishIfIdle(session);
     for (const auto& session : timedOut)
         disconnectLocked(session, EndCause::SessionTimeout);
 }
@@ -451,9 +503,26 @@ size_t SessionManager::sessionCount() const
     return count;
 }
 
-void SessionManager::disconnectLocked(const std::shared_ptr<DeviceSession>& session, EndCause cause)
+void SessionManager::disconnectLocked(const std::shared_ptr<DeviceSession>& session, EndCause cause, bool replacementPossible)
 {
     std::vector<std::shared_ptr<TunnelControl>> controls;
+    // remembered before the tunnels close: the client reconnects at once
+    if (cause == EndCause::Disconnected) {
+        const std::string key = sessionKey(session->username, session->deviceId);
+        Shard& shard = shardFor(session->username);
+        const auto now = Clock::now();
+        std::lock_guard<std::mutex> lock(shard.mutex);
+        uint8_t status = Authentication::StatusDisconnected;
+        const auto arrival = shard.arrivals.find(session->username);
+        if (replacementPossible && arrival != shard.arrivals.end() && arrival->second.key != key && now - arrival->second.at < ReplacementWindow) {
+            std::lock_guard<std::mutex> sessionLock(session->m_mutex);
+            if (sameBytes(arrival->second.verifier, session->m_verifier))
+                status = Authentication::StatusUsedElsewhere;
+        }
+        if (shard.disconnected.size() > 100000)
+            shard.disconnected.clear();
+        shard.disconnected[key] = { now + std::chrono::seconds(m_options.disconnectedSeconds), status };
+    }
     {
         std::lock_guard<std::mutex> lock(session->m_mutex);
         session->m_disconnecting = true;
@@ -492,16 +561,16 @@ size_t SessionManager::disconnectSession(uint64_t sessionId, EndCause cause)
     return 1;
 }
 
-size_t SessionManager::disconnectByAccountingId(const std::string& accountingId, EndCause cause)
+size_t SessionManager::disconnectByAccountingId(const std::string& accountingId, EndCause cause, bool replacementPossible)
 {
     const std::shared_ptr<DeviceSession> found = findByAccountingId(accountingId);
     if (!found)
         return 0;
-    disconnectLocked(found, cause);
+    disconnectLocked(found, cause, replacementPossible);
     return 1;
 }
 
-size_t SessionManager::disconnectUser(const std::string& username, EndCause cause)
+size_t SessionManager::disconnectUser(const std::string& username, EndCause cause, bool replacementPossible)
 {
     std::vector<std::shared_ptr<DeviceSession>> found;
     {
@@ -512,7 +581,7 @@ size_t SessionManager::disconnectUser(const std::string& username, EndCause caus
                 found.push_back(entry.second);
     }
     for (const auto& session : found)
-        disconnectLocked(session, cause);
+        disconnectLocked(session, cause, replacementPossible);
     return found.size();
 }
 
