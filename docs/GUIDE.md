@@ -94,8 +94,7 @@ it (old clients) is refused. All tunnels of one (user, Device-ID) are one **sess
   minute* (30) times.
 
 **Online Users** shows the sessions live (user, Device-ID, address, tunnels, download, upload, duration). *Disconnect* closes a
-session and the app is told to stop (it does not reconnect by itself); the user can connect again in the app. To keep a user out, switch the user
-off (or change it in RADIUS). See [PROTOCOL.md](PROTOCOL.md).
+session; a running app logs in again, so to keep a user out switch the user off (or change it in RADIUS).
 
 ## 6. Settings
 

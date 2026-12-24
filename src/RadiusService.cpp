@@ -489,9 +489,9 @@ uint32_t RadiusService::coaRequest(int type, RadiusPacket& request, EZResponse& 
     if (type == DISCONNECT_REQUEST) {
         size_t count = 0;
         if (!sessionId.empty())
-            count = m_sessions->disconnectByAccountingId(sessionId, EndCause::Disconnected, true);
+            count = m_sessions->disconnectByAccountingId(sessionId, EndCause::Disconnected);
         else if (user.valid && !user.strValue.empty())
-            count = m_sessions->disconnectUser(user.strValue, EndCause::Disconnected, true);
+            count = m_sessions->disconnectUser(user.strValue, EndCause::Disconnected);
         if (count == 0) {
             response.AddAttribute(static_cast<RADIUSAttribute>(101), ErrorSessionContextNotFound);
             return DISCONNECT_NAK;

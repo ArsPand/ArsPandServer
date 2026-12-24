@@ -23,7 +23,6 @@ import authpacket as lp
 
 failures = []
 DEVICE = bytes([1, 2, 3, 4, 5, 6, 7, 8])
-NEW_DEVICE = bytes([2, 2, 3, 4, 5, 6, 7, 8])      # what the app sends after the user connects again
 
 
 def check(condition, text):
@@ -102,10 +101,7 @@ class Panel:
         return self.get("api/state")[1]
 
 
-LAST_STATUS = [None]     # the status byte of the last login answer
-
-
-def tunnel_login(port, user, password, tls=False, handshake=b"hello\r\n\r\n", expect=b"101", device=DEVICE):
+def tunnel_login(port, user, password, tls=False, handshake=b"hello\r\n\r\n", expect=b"101"):
     """connects, sends a handshake and the login. Returns (socket, accepted)"""
     sock = socket.create_connection(("127.0.0.1", port), timeout=5)
     if tls:
@@ -121,13 +117,11 @@ def tunnel_login(port, user, password, tls=False, handshake=b"hello\r\n\r\n", ex
             return sock, False
         data += chunk
     time.sleep(0.1)
-    sock.sendall(lp.request(user, password, device))
+    sock.sendall(lp.request(user, password, DEVICE))
     sock.settimeout(5)
     data = b""
     while True:
         verdict = lp.decode_response(data) if data else None
-        if verdict is not None:
-            LAST_STATUS[0] = lp.parse_at(data, 0)[2][0]
         if verdict is not None:
             return sock, verdict
         try:
@@ -240,21 +234,17 @@ def main():
         check(panel.post("api/disconnect", id=panel.state()["sessions"][0]["id"])[0] == 200, "disconnect")
         check(closed(sock), "the disconnected tunnel stays open")
         sock, accepted = tunnel_login(tunnel_port, "alice", "secret")
-        check(accepted is False, "the disconnected device connects again by itself")
-        check(LAST_STATUS[0] == 2, "the disconnected device is not told to stop: %r" % LAST_STATUS[0])
-        sock.close()
-        sock, accepted = tunnel_login(tunnel_port, "alice", "secret", device=NEW_DEVICE)
         check(accepted is True, "alice connects again")
         check(panel.post("api/user", oldName="alice", name="alice", password="new", enabled="true")[0] == 200, "new password")
         check(closed(sock), "the session of the old password stays open")
-        sock, accepted = tunnel_login(tunnel_port, "alice", "secret", device=NEW_DEVICE)
+        sock, accepted = tunnel_login(tunnel_port, "alice", "secret")
         check(accepted is False, "the old password still works")
         sock.close()
-        sock, accepted = tunnel_login(tunnel_port, "alice", "new", device=bytes([3] * 8))
+        sock, accepted = tunnel_login(tunnel_port, "alice", "new")
         check(accepted is True, "the new password does not work")
         check(panel.post("api/user", oldName="alice", name="alice", password="", enabled="false")[0] == 200, "disable alice")
         check(closed(sock), "the session of the disabled user stays open")
-        sock, accepted = tunnel_login(tunnel_port, "alice", "new", device=bytes([4] * 8))
+        sock, accepted = tunnel_login(tunnel_port, "alice", "new")
         check(accepted is False, "a disabled user connects")
         sock.close()
 
