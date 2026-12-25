@@ -31,6 +31,7 @@ protected:
     void handleOnData(const uint8_t* data, size_t length) override;
 
 private:
+    void closeByServer(bool disconnected);      // by the session manager or the listener, on the reactor thread
     enum class State {
         AwaitingRequest,    // TCP accepted, handshake request not complete yet
         AwaitingAuth,       // handshake answered, the login packet is not complete yet

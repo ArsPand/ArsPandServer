@@ -29,9 +29,27 @@ void ServerTunnel::handleOnAccepted()
     setIdleTimeout(m_config.handshakeTimeoutSeconds);
 
     // the reactor of this connection is known now
-    m_control = std::make_shared<TunnelControl>(getReactor(), [this]() { close(true); });
+    m_control = std::make_shared<TunnelControl>(getReactor(), [this](bool disconnected) { closeByServer(disconnected); });
     if (!m_runtime->connections->add(m_control))
         close(true);        // the listener was switched off a moment ago
+}
+
+// A disconnect (panel or RADIUS) is announced with a Yamux GoAway (Normal): the client waits before it connects again. It is used
+// for nothing else, so any other end of a tunnel makes the client reconnect at once.
+void ServerTunnel::closeByServer(bool disconnected)
+{
+    if (!disconnected || m_state != State::Established) {
+        close(true);
+        return;
+    }
+
+    // shutdown() sends the GoAway and closes gracefully, which can take a while: the session loses this tunnel right away
+    // (onClose() releases nothing then). No member is touched after shutdown().
+    const std::shared_ptr<TunnelControl> control = m_control;
+    SessionManager& sessions = m_sessions;
+    shutdown(GoAwayCode::Normal);
+    if (const std::shared_ptr<DeviceSession> session = control->detach())
+        sessions.release(session, control);
 }
 
 void ServerTunnel::handleOnData(const uint8_t* data, size_t length)

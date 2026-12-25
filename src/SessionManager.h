@@ -22,12 +22,14 @@ class DeviceSession;
 // post(), which runs the task on that reactor thread, and only while the tunnel still exists.
 class TunnelControl : public std::enable_shared_from_this<TunnelControl> {
 public:
-    // |closer| is called on the reactor thread by requestClose().
-    TunnelControl(netrector::EpollReactor* reactor, std::function<void()> closer);
+    // |closer| is called on the reactor thread by requestClose() (false) and requestDisconnect() (true: the user was disconnected
+    // by the panel or RADIUS, and the client is to be told).
+    TunnelControl(netrector::EpollReactor* reactor, std::function<void(bool disconnected)> closer);
 
     // Any thread. false when the tunnel is already gone (the task is not run).
     bool post(std::function<void()> task);
     void requestClose();
+    void requestDisconnect();
 
     // The session this tunnel belongs to once its login was accepted. bindSession() fails when the tunnel is already gone, so a
     // session never keeps a tunnel that will not call release().
@@ -42,7 +44,7 @@ private:
     mutable std::mutex m_mutex;
     netrector::EpollReactor* m_reactor;
     std::shared_ptr<netrector::ReactorLiveToken> m_token;
-    std::function<void()> m_closer;
+    std::function<void(bool)> m_closer;
     std::shared_ptr<DeviceSession> m_session;
     bool m_alive = true;
 };

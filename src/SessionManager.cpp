@@ -44,7 +44,7 @@ const char* endCauseText(EndCause cause)
 // ---------------------------------------------------------------------------------------------------------------------------
 // TunnelControl
 
-TunnelControl::TunnelControl(netrector::EpollReactor* reactor, std::function<void()> closer)
+TunnelControl::TunnelControl(netrector::EpollReactor* reactor, std::function<void(bool)> closer)
     : m_reactor(reactor)
     , m_token(reactor ? reactor->liveToken() : nullptr)
     , m_closer(std::move(closer))
@@ -77,7 +77,19 @@ bool TunnelControl::post(std::function<void()> task)
 void TunnelControl::requestClose()
 {
     std::shared_ptr<TunnelControl> self = shared_from_this();
-    post([self] { self->m_closer(); });
+    post([self] {
+        const auto closer = self->m_closer;     // (a copy: the closer may detach, which drops m_closer)
+        closer(false);
+    });
+}
+
+void TunnelControl::requestDisconnect()
+{
+    std::shared_ptr<TunnelControl> self = shared_from_this();
+    post([self] {
+        const auto closer = self->m_closer;
+        closer(true);
+    });
 }
 
 bool TunnelControl::bindSession(std::shared_ptr<DeviceSession> session)
@@ -483,8 +495,12 @@ void SessionManager::disconnectLocked(const std::shared_ptr<DeviceSession>& sess
         session->m_disconnectCause = cause;
         controls = session->m_controls;
     }
-    for (const auto& control : controls)
-        control->requestClose();
+    for (const auto& control : controls) {
+        if (cause == EndCause::Disconnected)
+            control->requestDisconnect();
+        else
+            control->requestClose();
+    }
     if (controls.empty())
         finish(session, cause);
 }

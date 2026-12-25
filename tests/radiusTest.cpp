@@ -143,7 +143,7 @@ private:
 };
 
 struct Tunnel {
-    std::shared_ptr<TunnelControl> control = std::make_shared<TunnelControl>(nullptr, []() {});
+    std::shared_ptr<TunnelControl> control = std::make_shared<TunnelControl>(nullptr, [](bool) {});
     LoginResult result;
     std::mutex mutex;
     std::condition_variable cv;
