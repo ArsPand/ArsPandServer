@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(ArsPandServer VERSION 2.3.0 LANGUAGES C CXX ASM)
+project(ArsPandServer VERSION 2.4.0 LANGUAGES C CXX ASM)
 # the version is shown by --version, the log and the footer of the web panel; change it here
 
 # ArsPandServer: the exit side of the ArsPand VPN tunnels (Linux only, built on netRector).
