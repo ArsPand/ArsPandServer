@@ -145,6 +145,24 @@ def closed(sock, timeout=5):
         return True
 
 
+GO_AWAY = bytes([0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])     # Yamux GoAway, code 0: "you were disconnected"
+
+
+def rest_of(sock, timeout=5):
+    """everything the server sends until it closes"""
+    sock.settimeout(timeout)
+    data = b""
+    try:
+        while True:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+    except OSError:
+        pass
+    return data
+
+
 def run(binary, *args):
     return subprocess.run([binary, *args], capture_output=True, text=True, timeout=20)
 
@@ -232,7 +250,8 @@ def main():
 
         # disconnect and a changed password end the session
         check(panel.post("api/disconnect", id=panel.state()["sessions"][0]["id"])[0] == 200, "disconnect")
-        check(closed(sock), "the disconnected tunnel stays open")
+        check(GO_AWAY in rest_of(sock), "a disconnected tunnel gets no GoAway")
+        check(not panel.state()["sessions"], "the disconnected session is still listed")
         sock, accepted = tunnel_login(tunnel_port, "alice", "secret")
         check(accepted is True, "alice connects again")
         check(panel.post("api/user", oldName="alice", name="alice", password="new", enabled="true")[0] == 200, "new password")

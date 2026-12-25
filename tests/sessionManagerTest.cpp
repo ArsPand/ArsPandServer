@@ -52,7 +52,7 @@ static std::shared_ptr<Tunnel> makeTunnel()
     Tunnel* raw = tunnel.get();
     // no reactor: post() does nothing, the closer is called through requestClose() only by the manager's disconnect on a live reactor,
     // so the test counts disconnects with a closer that is run by hand (below)
-    tunnel->control = std::make_shared<TunnelControl>(nullptr, [raw]() { raw->closes++; });
+    tunnel->control = std::make_shared<TunnelControl>(nullptr, [raw](bool) { raw->closes++; });
     return tunnel;
 }
 

@@ -94,7 +94,7 @@ it (old clients) is refused. All tunnels of one (user, Device-ID) are one **sess
   minute* (30) times.
 
 **Online Users** shows the sessions live (user, Device-ID, address, tunnels, download, upload, duration). *Disconnect* closes a
-session; a running app logs in again, so to keep a user out switch the user off (or change it in RADIUS).
+session; a running app logs in again after its reconnect delay (15 s by default), so to keep a user out switch the user off (or change it in RADIUS).
 
 ## 6. Settings
 

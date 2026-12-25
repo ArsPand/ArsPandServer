@@ -56,7 +56,7 @@ Service-Type = Framed, Called-Station-Id = NAS-Identifier, Calling-Station-Id = 
 **Disconnect-Request / CoA-Request** (UDP `--radius-coa-port`, only from the RADIUS server's address, authenticated with the secret):
 
 * Disconnect-Request by `Acct-Session-Id` or by `User-Name` closes the tunnels of the session(s); Disconnect-ACK, or NAK with Error-Cause 503
-  (Session-Context-Not-Found). The Stop follows with Admin-Reset.
+  (Session-Context-Not-Found). The Stop follows with Admin-Reset. The app is told (Yamux GoAway) and connects again after its reconnect delay.
 * CoA-Request with `Session-Timeout` and/or `Acct-Interim-Interval` changes them for the session (ACK); any other CoA is NAKed with
   Error-Cause 401 (Unsupported-Attribute). Rate limits (`Mikrotik-Rate-Limit`) are not enforced by the server.
 
@@ -69,8 +69,9 @@ Service-Type = Framed, Called-Station-Id = NAS-Identifier, Calling-Station-Id = 
 * To disconnect a user use `/user-manager/session/close-session` (it sends a Disconnect-Request). Removing the session record only deletes the
   record, the NAS is not told.
 * With `shared-users=1` User Manager refuses the second login once and disconnects the older session; the second device gets in at its next try
-  (ArsPandCore waits 30 s after a refusal). The disconnected device reconnects by itself, so two devices that both stay connected take the
-  session from each other. MikroBase accepts the new login at once and disconnects the oldest session.
+  (ArsPandCore waits 30 s after a refusal). The disconnected device reconnects after its reconnect delay (15 s unless the sync API says
+  otherwise): when that is shorter than the 30 s, the old device is back first and the new one may not get in. MikroBase accepts the new login
+  at once and disconnects the oldest session.
 * In the server log a received request shows as `[radius] Disconnect-Request: ...`. `EZRadiusServer: bad ...` or nothing at all means it was
   dropped (secret, address or port). Disconnect-Requests with a Message-Authenticator need libEZRadius with
   [the fix of 2026-12](https://github.com/crazyfull/libEZRadius/pull/9).

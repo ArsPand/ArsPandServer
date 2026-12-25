@@ -73,8 +73,9 @@ exactly `1 + ULEN + 1 + PLEN + 8` bytes.
 * A session ends **as soon as its last tunnel closes** (RADIUS accounting sends its Stop then). With `--session-linger` above 0 (default 0) it is
   kept that long, so that a reconnect (network change) continues it. A tunnel whose phone vanished without closing the connection is closed by the
   keep-alive (`--keepalive`, default 30 s: after one to two periods).
-* A disconnect (panel or RADIUS Disconnect-Request) closes the tunnels and nothing else: the app reconnects by itself, and the authenticator is
-  asked as for any new session.
+* A disconnect (panel or RADIUS Disconnect-Request) sends a Yamux GoAway on every tunnel of the session and closes it (see [Mux](#3-mux)).
+  Nothing is refused: the app waits (`settings.reconnectDelaySeconds` of MikroBase, 15 s by default) and connects again, and the authenticator
+  is asked as for any new session.
 * The password is kept only as an HMAC-SHA256 with a per-process random key (compared in constant time), never as text.
 * The stdin command `sessions` prints the online sessions; the web panel shows them live.
 
@@ -119,3 +120,8 @@ Because the credentials cross the network, use `"protocol": "tls"` entries (or a
 Yamux frames (12-byte header: version 0, type, flags, stream id, length) as implemented by netRector's `MultiplexedTunnel`. Every new stream starts
 with a SOCKS5 request (`CONNECT`, or the UDP-over-TCP command 0x05) without the SOCKS5 greeting; the server answers with the SOCKS5 reply and relays the data.
 Pings keep CDN connections alive (`--keepalive`).
+
+**GoAway, code 0 (Normal)** from the server means one thing: *this user was disconnected* (panel or RADIUS). A client that gets it closes all its
+tunnels (the UDP one too) and opens none before its reconnect delay is over. The server sends it at no other time: a restart, a switched-off
+listener, a session timeout or a lost connection just close, and the client reconnects at once. A client that does not know this meaning
+reconnects at once, as before.
