@@ -44,7 +44,7 @@ static uint16_t freeUdpPort()
 
 struct Record {
     int code = 0;                       // ACCESS_REQUEST or ACCOUNTING_REQUEST
-    std::string user, sessionId, calling;
+    std::string user, sessionId, calling, framedIp;
     uint32_t status = 0, in = 0, out = 0, inGiga = 0, outGiga = 0, time = 0, cause = 0;
     bool hasCause = false;
 };
@@ -103,6 +103,7 @@ private:
         r.user = request.getAttribute(USER_NAME).strValue;
         r.sessionId = request.getAttribute(ACCT_SESSION_ID).strValue;
         r.calling = request.getAttribute(CALLING_STATION_ID).strValue;
+        r.framedIp = request.getAttribute(FRAMED_IP_ADDRESS).strValue;
         r.status = request.getAttribute(ACCT_STATUS_TYPE).intValue;
         r.in = request.getAttribute(ACCT_INPUT_OCTETS).intValue;
         r.out = request.getAttribute(ACCT_OUTPUT_OCTETS).intValue;
@@ -158,6 +159,7 @@ static void login(SessionManager& manager, const std::shared_ptr<Tunnel>& tunnel
     request.deviceId = device;
     request.deviceText = "0102030405060708";
     request.peer = "127.0.0.1:1";
+    request.userIp = "203.0.113.7";
     manager.login(request, tunnel->control, [tunnel](const LoginResult& result) {
         std::lock_guard<std::mutex> lock(tunnel->mutex);
         tunnel->result = result;
@@ -245,6 +247,7 @@ int main()
         if (r.code == ACCESS_REQUEST) {
             CHECK(r.user == "alice", "User-Name");
             CHECK(r.calling == "0102030405060708", "Calling-Station-Id carries the Device-ID");
+            CHECK(r.framedIp == "203.0.113.7", "Framed-IP-Address carries the address of the user");
         }
     for (const Record& r : radius.records())
         if (r.code == ACCOUNTING_REQUEST && r.status == 1)

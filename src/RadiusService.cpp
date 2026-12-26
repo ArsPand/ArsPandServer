@@ -10,6 +10,7 @@
 #include "clsEpollReactor.h"
 #include "clsLog.h"
 
+#include <arpa/inet.h>
 #include <algorithm>
 #include <cctype>
 #include <future>
@@ -68,6 +69,23 @@ uint32_t jittered(uint32_t seconds)
 }
 
 } // namespace
+
+namespace {
+
+// Framed-IP-Address for IPv4, Framed-IPv6-Address (RFC 6911) for IPv6. true when there is nothing to add.
+bool addUserIp(EZRadiusClient& client, const std::string& ip)
+{
+    constexpr int FramedIpv6Address = 168;
+    if (ip.empty())
+        return true;
+    if (ip.find(':') == std::string::npos)
+        return client.AddAttribute(FRAMED_IP_ADDRESS, ip.c_str());
+    unsigned char binary[16];
+    return inet_pton(AF_INET6, ip.c_str(), binary) != 1
+        || client.AddRawAttribute(static_cast<RADIUSAttribute>(FramedIpv6Address), binary, sizeof(binary));
+}
+
+}
 
 RadiusService::RadiusService(const RadiusOptions& options)
     : m_options(options)
@@ -244,6 +262,8 @@ void RadiusService::startAuthentication(const Request& request, std::function<vo
         built = client->AddAttribute(NAS_IP_ADDRESS, m_options.nasIp.c_str());
     if (built && !request.deviceId.empty())
         built = client->AddAttribute(CALLING_STATION_ID, request.deviceText.c_str());
+    if (built)
+        built = addUserIp(*client, request.userIp);
 
     if (!built) {        // a value the RADIUS format cannot carry (a password longer than 128 bytes, ...)
         m_rejected++;
@@ -327,6 +347,7 @@ RadiusService::AcctRecord RadiusService::recordOf(const DeviceSession& session, 
     record.username = session.username;
     record.sessionId = session.accountingId;
     record.device = session.deviceId.empty() ? std::string() : session.deviceText;
+    record.userIp = session.userIp;
     record.uploaded = session.uploadedBytes();
     record.downloaded = session.downloadedBytes();
     record.seconds = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - session.startedAt).count());
@@ -393,6 +414,8 @@ void RadiusService::sendAccounting(AcctRecord record)
         built = client->AddAttribute(NAS_IP_ADDRESS, m_options.nasIp.c_str());
     if (built && !record.device.empty())
         built = client->AddAttribute(CALLING_STATION_ID, record.device.c_str());
+    if (built)
+        built = addUserIp(*client, record.userIp);
     if (built && record.status != 1) {
         built = client->AddAttribute(ACCT_SESSION_TIME, static_cast<uint32_t>(std::min<uint64_t>(record.seconds, 0xFFFFFFFFu)))
             && client->AddAttribute(ACCT_INPUT_OCTETS, static_cast<uint32_t>(record.uploaded & 0xFFFFFFFFu))

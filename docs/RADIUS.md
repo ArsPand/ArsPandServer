@@ -37,7 +37,12 @@ only hand work over, and all of it is asynchronous, so a slow RADIUS server neve
 ## What is sent
 
 **Access-Request:** User-Name, User-Password (PAP, protected by the secret), NAS-Identifier, NAS-IP-Address (if set), NAS-Port-Type = Virtual,
-Service-Type = Framed, Called-Station-Id = NAS-Identifier, Calling-Station-Id = the Device-ID as 16 hex digits.
+Service-Type = Framed, Called-Station-Id = NAS-Identifier, Calling-Station-Id = the Device-ID as 16 hex digits,
+Framed-IP-Address = the IP address of the user (Framed-IPv6-Address, attribute 168, for IPv6). Accounting requests carry it too.
+
+The user's address is the one of the connection. Behind Cloudflare it is taken from the header `CF-Connecting-IPv6` or `CF-Connecting-IP`
+that Cloudflare adds to the handshake. It is the address of the session's first tunnel. The header is believed from any connection: whoever can
+reach the listener directly (not through Cloudflare) can send a made-up address. It is for display and logs, not for access control.
 
 **Access-Accept** may carry (all optional): `Session-Timeout` (the session is disconnected when it is over, Terminate-Cause 5) and
 `Acct-Interim-Interval`. Access-Reject (with an optional Reply-Message for the log) refuses the login. Nothing else of the reply is used.

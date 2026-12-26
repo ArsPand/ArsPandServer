@@ -121,12 +121,13 @@ std::shared_ptr<DeviceSession> TunnelControl::detach()
 // DeviceSession
 
 DeviceSession::DeviceSession(uint64_t id_, std::string username_, std::string deviceId_, std::string deviceText_, std::string peer_,
-                             std::string accountingId_)
+                             std::string userIp_, std::string accountingId_)
     : id(id_)
     , username(std::move(username_))
     , deviceId(std::move(deviceId_))
     , deviceText(std::move(deviceText_))
     , peer(std::move(peer_))
+    , userIp(std::move(userIp_))
     , accountingId(std::move(accountingId_))
     , startedAt(Clock::now())
     , startedUnix(static_cast<int64_t>(std::time(nullptr)))
@@ -308,7 +309,7 @@ void SessionManager::complete(const std::string& key, const std::string& usernam
                 const uint64_t id = m_nextId++;
                 char suffix[24];
                 std::snprintf(suffix, sizeof(suffix), "%08llX", static_cast<unsigned long long>(id));
-                session = std::make_shared<DeviceSession>(id, username, meta.deviceId, meta.deviceText, meta.peer, m_idPrefix + suffix);
+                session = std::make_shared<DeviceSession>(id, username, meta.deviceId, meta.deviceText, meta.peer, meta.userIp, m_idPrefix + suffix);
                 shard.sessions[key] = session;      // (replaces a session that is being disconnected)
                 created = true;
             }

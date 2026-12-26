@@ -69,7 +69,7 @@ public:
 private:
     struct AcctRecord {
         uint32_t status = 0;                // 1 Start, 2 Stop, 3 Interim-Update
-        std::string username, sessionId, device;
+        std::string username, sessionId, device, userIp;
         uint64_t uploaded = 0, downloaded = 0, seconds = 0;
         uint32_t cause = 0;
         uint32_t attempts = 0;

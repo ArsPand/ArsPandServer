@@ -62,13 +62,14 @@ const char* endCauseText(EndCause cause);
 // counters are written by the reactor threads of its tunnels (the data path takes no lock).
 class DeviceSession {
 public:
-    DeviceSession(uint64_t id, std::string username, std::string deviceId, std::string deviceText, std::string peer, std::string accountingId);
+    DeviceSession(uint64_t id, std::string username, std::string deviceId, std::string deviceText, std::string peer, std::string userIp, std::string accountingId);
 
     const uint64_t id;
     const std::string username;
     const std::string deviceId;             // 8 bytes
     const std::string deviceText;           // 16 hex digits
     const std::string peer;                 // the client address of its first tunnel
+    const std::string userIp;               // the same without port (Framed-IP-Address / Framed-IPv6-Address of RADIUS)
     const std::string accountingId;         // unique Acct-Session-Id
     const std::chrono::steady_clock::time_point startedAt;
     const int64_t startedUnix;

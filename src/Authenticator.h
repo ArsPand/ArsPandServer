@@ -21,7 +21,8 @@ public:
     struct Request {
         std::string username;
         std::string password;
-        std::string peer;           // "ip:port" of the client / CDN (of the tunnel that asked)
+        std::string peer;           // "ip:port" of the connection, or the user's IP when a CDN told it (of the tunnel that asked)
+        std::string userIp;         // the user's IP address: from the CDN header, else the address of the connection
         std::string deviceId;       // the 8 bytes of the Device-ID
         std::string deviceText;     // Authentication::deviceIdText(deviceId)
     };
