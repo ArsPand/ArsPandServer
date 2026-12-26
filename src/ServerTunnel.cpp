@@ -2,6 +2,7 @@
 
 #include "Authentication.h"
 #include "AuthPacket.h"
+#include "ClientAddress.h"
 #include "HandshakeResponse.h"
 #include "TargetConnection.h"
 
@@ -146,7 +147,10 @@ void ServerTunnel::processAuthentication()
     Authenticator::Request request;
     request.username = username;
     request.password = std::move(password);
-    request.peer = peerAddress + ":" + std::to_string(peerPort);
+    // behind Cloudflare the connection comes from the CDN, and the handshake (the bytes before the login) names the user
+    const std::string forwarded = ClientAddress::fromHandshake(std::string_view(m_authBuffer).substr(0, start));
+    request.userIp = forwarded.empty() ? peerAddress : forwarded;
+    request.peer = forwarded.empty() ? peerAddress + ":" + std::to_string(peerPort) : forwarded;
     request.deviceId = deviceId;
     request.deviceText = Authentication::deviceIdText(deviceId);
 
